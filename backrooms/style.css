@@ -29,95 +29,35 @@ html, body {
 
 .hidden { display: none !important; }
 
-/* ====== 0. スーパー地下 3D オープニング ====== */
+/* ====== 0. オープニング（背後は Three.js のライブ描画。ここは周辺を暗く落とすだけ） ====== */
 .opening-stage {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: #08090a;
-  perspective: 600px;
+  background:
+    radial-gradient(ellipse 60% 70% at 50% 42%, rgba(0,0,0,0) 0%, rgba(0,0,0,.35) 60%, rgba(0,0,0,.82) 100%),
+    linear-gradient(180deg, rgba(0,0,0,.35) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 62%, rgba(0,0,0,.6) 100%);
   overflow: hidden;
-  transition: opacity 0.6s ease;
+  transition: opacity 0.9s ease, background 1.4s ease;
 }
+.opening-stage.entering { opacity: 0.25; }
 .opening-stage.fade-out { opacity: 0; pointer-events: none; }
-
-.opening-world {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 0;
-  height: 0;
-  transform-style: preserve-3d;
-  transform: translateZ(260px);
-  transition: transform 1.4s cubic-bezier(0.35, 0, 0.25, 1);
-}
-.opening-world.stepping-in {
-  transform: translateZ(690px);
-}
-
-.op-plane { position: absolute; transform-style: preserve-3d; }
-.op-floor {
-  width: 520px; height: 900px; margin: -450px 0 0 -260px;
-  transform: translateY(150px) rotateX(90deg);
-  background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 2px, transparent 2px 60px), #2c3035;
-}
-.op-ceiling {
-  width: 520px; height: 900px; margin: -450px 0 0 -260px;
-  transform: translateY(-150px) rotateX(-90deg);
-  background: #1d2024; display: flex; align-items: center; justify-content: center;
-}
-.op-tube { width: 180px; height: 18px; background: #e2f1ff; box-shadow: 0 0 40px 10px rgba(200,230,255,.55); }
-.op-wall-l, .op-wall-r {
-  width: 900px; height: 300px; margin: -150px 0 0 -450px;
-  background: linear-gradient(180deg, #3a3f46 0%, #272b30 85%, #16181b 100%);
-}
-.op-wall-l { transform: translateX(-260px) rotateY(90deg); }
-.op-wall-r { transform: translateX(260px) rotateY(-90deg); }
-.op-box {
-  width: 80px; height: 70px; margin: -35px 0 0 -40px;
-  background: #7c5c38; border: 2px solid #4e381f;
-}
-.op-box.b1 { transform: translate3d(-170px, 115px, -180px) rotateY(15deg); }
-.op-box.b2 { transform: translate3d(175px, 115px, -240px) rotateY(-20deg); }
-
-.op-back-glow {
-  width: 240px; height: 290px; margin: -145px 0 0 -120px;
-  transform: translateZ(-465px);
-  background: radial-gradient(circle, #fff3b0 0%, #c8b658 55%, #5b5224 100%);
-  box-shadow: 0 0 90px rgba(240, 215, 110, 0.75);
-}
-.op-door-frame {
-  width: 170px; height: 250px; margin: -125px 0 0 -85px;
-  transform: translate3d(0, 25px, -450px);
-  border: 10px solid #1e2228;
-  transform-style: preserve-3d;
-}
-.op-door {
-  width: 100%; height: 100%;
-  background: linear-gradient(180deg, #4b5563 0%, #374151 60%, #1f2937 100%);
-  border: 2px solid #6b7280;
-  transform-origin: left center;
-  transition: transform 0.9s ease;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  position: relative;
-}
-.op-door.open { transform: rotateY(-100deg); }
-.op-door.slam { transition: transform 0.16s ease-in; transform: rotateY(0deg); }
-.op-sign {
-  background: #b91c1c; color: #fff; font-weight: 800; font-size: 0.72rem;
-  padding: 5px 8px; text-align: center; border: 1px solid #fecaca;
-}
-.op-knob {
-  position: absolute; right: 14px; top: 52%; width: 12px; height: 28px;
-  background: #d1d5db; border-radius: 3px;
+.opening-stage.entering .opening-ui { opacity: 0; transform: translate(-50%, 14px); }
+/* オープニング中はゲームの HUD を隠す */
+body.in-opening .vhs-hud, body.in-opening .hud-panel, body.in-opening .quick-bar,
+body.in-opening .bottom-bar, body.in-opening .crosshair { opacity: 0; pointer-events: none; }
+.op-title {
+  margin: 0 0 6px; font-size: 1.5rem; letter-spacing: 0.32em; font-weight: 700; color: #efe6cf;
+  text-shadow: 0 0 18px rgba(255,240,200,.18);
 }
 
 .opening-ui {
-  position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+  position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%);
   width: min(640px, 92vw);
-  background: rgba(10, 12, 15, 0.88);
-  border: 1px solid var(--border);
-  padding: 18px 22px; text-align: center;
+  background: rgba(10, 11, 9, 0.62);
+  border: 1px solid rgba(255,255,255,.12);
+  padding: 18px 22px; text-align: center; backdrop-filter: blur(3px);
+  transition: opacity 0.6s ease, transform 0.6s ease;
 }
 .op-loc { font-size: 0.72rem; color: var(--accent); letter-spacing: 0.12em; margin-bottom: 6px; }
 .op-caption { margin: 0 0 14px; font-size: 0.92rem; line-height: 1.6; }

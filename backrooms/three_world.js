@@ -4,9 +4,11 @@
  * - 天井照明はカメラ近くの数灯だけ実ライト（PointLight プール）、残りは発光パネル
  * - 霧・バイオーム別の背景色（屋外は透明にして CSS の空レイヤーを見せる）
  * - RoomEnvironment の環境マップで金属マテリアルが暗くならないようにする
- * - 開始の部屋の "vending" プロップ（セル -1,-1）に assets/models/test_vending.glb を 1 台配置（当たり判定あり）
+ * - 自販機はすべて assets/models/test_vending.glb（InstancedMesh で全台まとめて描画。当たり判定あり）
  *   自販機は壁際かつ部屋の隅に寄せ、通路側に余裕を持たせる
- * - 額縁絵画は Met Museum の画像（api_art.php で同一オリジン化）をテクスチャに貼る
+ * - 額縁絵画は実在の名画（api_art.php?list=1：Art Institute of Chicago の IIIF を CORS で直接、だめならプロキシ、
+ *   さらにだめなら Met）。額縁ごとに ART_SLOTS 枠のどれかを割り当て、違う絵が並ぶようにする
+ * - GLB の無い什器（筐体・非常口の扉・誘導灯など）は原色の箱にせず、落ち着いた色の複数パーツで組む
  * - ロビー（Level 0）はクリーンな写真寄り：実写 PBR 4 マップ（assets/textures/lobby/）、ワールド座標 UV、
  *   頂点カラーの擬似 AO（壁の床際・天井際、床・天井の壁際）、巾木、自販機・筐体の接地影
  *   他のセルの自販機は第1段階では仮の箱（第2段階で GLB 化）
@@ -41,7 +43,6 @@ const PANEL_EMISSIVE = 3.2;
 // 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
 const FOG_NEAR = 6, FOG_FAR = 20, CAMERA_FAR = 26;
 const VENDING_URL = "assets/models/test_vending.glb";
-const GLB_VENDING_CELL = "-1,-1"; // maze.php が開始の部屋に必ず置く自販機セル
 
 // バイオーム別の色（style.css の配色を踏襲）
 const BIOMES = {
@@ -162,6 +163,20 @@ const frostedWindowTex = () => canvasTexture(512, 352, (g, w, h) => {
   speckle(g, w, h, 0.045, 9000);
 }, 1, 1, 4);
 
+// 誘導灯（非常口）：緑地に白い人の形と EXIT。発光は控えめ（Bloom しきい値未満）
+const exitSignTex = () => canvasTexture(256, 96, (g, w, h) => {
+  g.fillStyle = "#1f7a45"; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#f4f7f2";
+  g.fillRect(8, 8, 80, 80);                                       // 扉
+  g.fillStyle = "#1f7a45";
+  g.beginPath(); g.arc(44, 26, 8, 0, Math.PI * 2); g.fill();      // 走る人（簡略）
+  g.lineWidth = 9; g.strokeStyle = "#1f7a45"; g.lineCap = "round";
+  g.beginPath(); g.moveTo(42, 38); g.lineTo(36, 60); g.lineTo(24, 78); g.moveTo(36, 60); g.lineTo(52, 74);
+  g.moveTo(40, 44); g.lineTo(58, 50); g.moveTo(40, 44); g.lineTo(26, 50); g.stroke();
+  g.fillStyle = "#f4f7f2"; g.font = "bold 44px sans-serif"; g.textBaseline = "middle";
+  g.fillText("EXIT", 104, 50);
+}, 1, 1, 4);
+
 // ---- 実写 PBR（ロビー）。color だけ sRGB、normal / roughness / ao はリニア ----
 const PBR_BASE = "assets/textures/lobby/";
 function loadPbr(loader, part, aniso) {
@@ -197,22 +212,35 @@ function wallpaperize(colorTex, normalTex) {
   onReady(colorTex, (g, w, h) => {
     const stripes = 36, sw = w / stripes;
     for (let i = 0; i < stripes; i++) {
-      g.fillStyle = i % 2 ? "rgba(255,250,235,0.035)" : "rgba(90,75,40,0.03)";
+      g.fillStyle = i % 2 ? "rgba(255,250,235,0.017)" : "rgba(90,75,40,0.015)";
       g.fillRect(i * sw, 0, sw, h);
-      g.fillStyle = "rgba(80,64,30,0.05)";                 // 縞の境の細い線
+      g.fillStyle = "rgba(80,64,30,0.025)";                // 縞の境の細い線（木目に見えないようごく薄く）
       g.fillRect(i * sw, 0, 1, h);
     }
-    g.fillStyle = "rgba(255,248,230,0.025)"; g.fillRect(w / 2, 0, w / 2, h); // 2 幅目はわずかに明るい
+    g.fillStyle = "rgba(255,248,230,0.02)"; g.fillRect(w / 2, 0, w / 2, h); // 2 幅目はわずかに明るい
+    // 経年ムラ：大小のぼんやりした染み・日焼け（低周波）。下の方ほどわずかにくすむ
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 70; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 40 + rnd() * 170;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      const c = rnd() < 0.6 ? "120,96,52" : "255,250,236";
+      gr.addColorStop(0, `rgba(${c},${(0.015 + rnd() * 0.025).toFixed(3)})`); gr.addColorStop(1, `rgba(${c},0)`);
+      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    const low = g.createLinearGradient(0, h * 0.75, 0, h);
+    low.addColorStop(0, "rgba(90,70,40,0)"); low.addColorStop(1, "rgba(90,70,40,0.05)");
+    g.fillStyle = low; g.fillRect(0, h * 0.75, w, h * 0.25);
     for (const x of [0, w / 2]) {                             // 継ぎ目：細い影＋片側の明るい縁
-      g.fillStyle = "rgba(60,48,25,0.22)"; g.fillRect(x, 0, 2, h);
-      g.fillStyle = "rgba(60,48,25,0.08)"; g.fillRect(x + 2, 0, 3, h);
-      g.fillStyle = "rgba(255,252,240,0.12)"; g.fillRect(x - 2, 0, 2, h);
+      g.fillStyle = "rgba(60,48,25,0.1)"; g.fillRect(x, 0, 2, h);
+      g.fillStyle = "rgba(60,48,25,0.05)"; g.fillRect(x + 2, 0, 3, h);
+      g.fillStyle = "rgba(255,252,240,0.08)"; g.fillRect(x - 2, 0, 2, h);
     }
   });
   onReady(normalTex, (g, w, h) => {
     for (const x of [0, w / 2]) {                             // 浅い溝（左右で法線を逆向きに傾ける）
-      g.fillStyle = "rgb(96,128,250)"; g.fillRect(x - 2, 0, 2, h);
-      g.fillStyle = "rgb(160,128,250)"; g.fillRect(x, 0, 2, h);
+      g.fillStyle = "rgb(110,128,252)"; g.fillRect(x - 2, 0, 2, h);
+      g.fillStyle = "rgb(146,128,252)"; g.fillRect(x, 0, 2, h);
     }
   });
 }
@@ -235,6 +263,7 @@ const blobShadowTex = () => {
 const AO_WALL_LO = 0.34, AO_WALL_HI = 0.28, AO_FLOOR = 0.42, AO_CORNER = 0.42;
 
 export function createWorld({ container, cellSize, artUrl = "" }) {
+  // artUrl：起動時に取れている Met の絵（プロキシ経由）。名画一覧の画像がすべて失敗したときの予備
   const CS = cellSize * PX;
 
   // ---- renderer / scene / camera ----
@@ -343,7 +372,12 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   });
   // 壁掛けの絵・窓：壁から少し浮かせ、さらに polygonOffset で手前に描いて Z-fighting を防ぐ
   const decalOpts = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
-  const paintingMat = new THREE.MeshStandardMaterial({ map: portraitFallbackTex(), roughness: 0.8, ...decalOpts });
+  // 額縁絵画：ART_SLOTS 枚分のマテリアル。一覧が届くまで（または全滅時）は肖像風の手描きの絵
+  const ART_SLOTS = 8;
+  const ART_INNER_ASPECT = (0.9 - 0.16) / (1.1 - 0.16); // 額縁の内側（幅 / 高さ）
+  const portraitTex = portraitFallbackTex();
+  const paintingMats = Array.from({ length: ART_SLOTS }, () =>
+    new THREE.MeshStandardMaterial({ map: portraitTex, roughness: 0.8, ...decalOpts }));
   // すりガラス：景色は emissiveMap（外の光）、表面はわずかに光沢があり環境マップ・照明を薄く映す
   const frostTex = frostedWindowTex();
   const windowMat = new THREE.MeshStandardMaterial({
@@ -352,17 +386,61 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   });
   // アルミサッシ（つや消しの陽極酸化アルミ）
   const sashMat = new THREE.MeshStandardMaterial({ color: 0x9a9c9e, metalness: 0.85, roughness: 0.38 });
-  if (artUrl) {
-    // 読み込み完了後に map を差し替える（差し替え前もフォールバックの絵が出ているので無地にはならない）
-    new THREE.TextureLoader().load(artUrl, (tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = maxAniso;
-      const old = paintingMat.map;
-      paintingMat.map = tex;
-      paintingMat.needsUpdate = true;
-      old?.dispose();
-    }, undefined, () => console.warn("[three_world] 絵画画像の読み込みに失敗。代わりの絵を表示します"));
+  // URL を順に試して最初に読めた画像を使う（AIC の IIIF を CORS で直接 → プロキシ → Met）
+  const artCache = new Map();
+  const artLoader = new THREE.TextureLoader(); // crossOrigin = "anonymous"（CORS ヘッダが無い画像は失敗扱い）
+  function loadFirst(urls) {
+    const key = urls.join("|");
+    if (!artCache.has(key)) {
+      artCache.set(key, new Promise((resolve) => {
+        const next = (i) => {
+          if (i >= urls.length) { resolve(null); return; }
+          artLoader.load(urls[i], (tex) => resolve({ tex, url: urls[i] }), undefined, () => next(i + 1));
+        };
+        next(0);
+      }));
+    }
+    return artCache.get(key);
   }
+  // 絵の縦横比を保ったまま額縁の内側を埋める（はみ出す側を中央で切り抜く）
+  function fitArt(tex) {
+    const img = tex.image;
+    const a = img && img.height ? img.width / img.height : ART_INNER_ASPECT;
+    tex.repeat.set(1, 1); tex.offset.set(0, 0);
+    if (a > ART_INNER_ASPECT) { tex.repeat.x = ART_INNER_ASPECT / a; tex.offset.x = (1 - tex.repeat.x) / 2; }
+    else { tex.repeat.y = a / ART_INNER_ASPECT; tex.offset.y = (1 - tex.repeat.y) / 2; }
+  }
+  const artState = { items: [], met: [], slots: Array(ART_SLOTS).fill(null) };
+  // 枠 k：AIC の k 番目（CORS で直接 → プロキシ）→ Met の k 番目（プロキシ）→ 起動時の Met の絵、の順に試す
+  let artGen = 0;
+  function setArtList(items, met = []) {
+    const gen = ++artGen; // 後から呼ばれた一覧を優先（古い読み込みの完了で上書きしない）
+    artState.items = (items || []).filter((it) => it && it.src);
+    artState.met = (met || []).filter((it) => it && it.src);
+    for (let k = 0; k < ART_SLOTS; k++) {
+      const it = artState.items.length ? artState.items[k % artState.items.length] : null;
+      const mt = artState.met.length ? artState.met[k % artState.met.length] : null;
+      const urls = [it?.src, it?.alt, mt?.src, artUrl].filter(Boolean);
+      if (!urls.length) continue;
+      loadFirst(urls).then((r) => {
+        if (gen !== artGen) return;
+        if (!r) { console.warn("[three_world] 絵画画像の読み込みに失敗。代わりの絵を表示します", it?.title); return; }
+        const tex = r.tex.clone(); // 枠ごとに切り抜きが違うので複製（画像は共有）
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = maxAniso;
+        fitArt(tex);
+        tex.needsUpdate = true;
+        paintingMats[k].map = tex;
+        paintingMats[k].needsUpdate = true;
+        const via = r.url === it?.src ? "aic-direct" : r.url === it?.alt ? "aic-proxy" : r.url === mt?.src ? "met" : "met-boot";
+        artState.slots[k] = { via, title: via.startsWith("aic") ? it.title : via === "met" ? mt.title : "(boot)", w: tex.image?.width, h: tex.image?.height };
+      });
+    }
+  }
+  if (artUrl) setArtList([]); // 一覧が届くまでは起動時の Met の絵を全枠に
+  // 誘導灯
+  const exitTex = exitSignTex();
+  const exitMat = new THREE.MeshStandardMaterial({ map: exitTex, emissiveMap: exitTex, emissive: 0xffffff, emissiveIntensity: 0.8, roughness: 0.4, ...decalOpts });
   const shadowMat = new THREE.MeshBasicMaterial({
     map: blobShadowTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
@@ -511,6 +589,43 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     group.add(gl);
   }
 
+  // アーケード筐体（GLB が無いので落ち着いた色の複数パーツで組む）。正面 +Z、中心 (x, z)
+  const cabinetMat = new THREE.MeshStandardMaterial({ color: 0x1c1a19, roughness: 0.55, metalness: 0.05 });
+  const cabinetSideMat = new THREE.MeshStandardMaterial({ color: 0x2b2724, roughness: 0.7 });
+  const crtMat = new THREE.MeshStandardMaterial({ color: 0x050707, emissive: 0x1d3530, emissiveIntensity: 0.9, roughness: 0.18 });
+  const marqueeMat = new THREE.MeshStandardMaterial({ color: 0x3a342a, emissive: 0xd9c9a2, emissiveIntensity: 0.45, roughness: 0.5 });
+  const panelMat = new THREE.MeshStandardMaterial({ color: 0x3b3b3d, metalness: 0.6, roughness: 0.45 });
+  function addArcade(group, x, z) {
+    addBox(group, cabinetMat, 0.68, 1.02, 0.66, x, 0.51, z - 0.02);                 // 下部
+    addBox(group, cabinetMat, 0.68, 0.82, 0.46, x, 1.43, z - 0.12);                 // 上部（画面の箱）
+    addBox(group, cabinetSideMat, 0.025, 1.92, 0.72, x - 0.352, 0.96, z);           // 側板
+    addBox(group, cabinetSideMat, 0.025, 1.92, 0.72, x + 0.352, 0.96, z);
+    addBox(group, panelMat, 0.66, 0.06, 0.24, x, 1.04, z + 0.3).rotation.x = 0.28; // 操作パネル（手前に傾ける）
+    addBox(group, crtMat, 0.54, 0.42, 0.02, x, 1.46, z + 0.115).rotation.x = -0.1;  // ブラウン管（暗く、わずかに光る）
+    addBox(group, marqueeMat, 0.64, 0.17, 0.03, x, 1.79, z + 0.125);                // 上部の看板
+    addBox(group, panelMat, 0.2, 0.28, 0.015, x, 0.5, z + 0.31);                    // コインドア
+    addBox(group, cabinetSideMat, 0.7, 0.06, 0.7, x, 0.03, z);                       // 台座
+  }
+  // 非常口の扉（部屋の中にぽつんと立つ扉）：塗装鋼の枠と扉、レバーハンドル、上に誘導灯
+  const doorFrameMat = new THREE.MeshStandardMaterial({ color: 0xb4afa5, roughness: 0.6, metalness: 0.2 });
+  const doorLeafMat = new THREE.MeshStandardMaterial({ color: 0x6c7266, roughness: 0.5, metalness: 0.3 });
+  function addExitDoor(group, m, x, z) {
+    addBox(group, doorFrameMat, 0.08, 2.2, 0.18, x - 0.55, 1.1, z);
+    addBox(group, doorFrameMat, 0.08, 2.2, 0.18, x + 0.55, 1.1, z);
+    addBox(group, doorFrameMat, 1.18, 0.08, 0.18, x, 2.24, z);
+    addBox(group, doorLeafMat, 1.02, 2.16, 0.05, x, 1.08, z);
+    for (const sd of [1, -1]) {
+      addBox(group, sashMat, 0.13, 0.025, 0.03, x + 0.36, 1.02, z + sd * 0.045);   // レバー
+      const pl = new THREE.Mesh(unitPlane, exitMat);                                // 誘導灯
+      pl.scale.set(0.42, 0.14, 1);
+      pl.position.set(x, 2.46, z + sd * 0.031);
+      pl.rotation.y = sd > 0 ? 0 : Math.PI;
+      pl.userData.keepUV = true;
+      group.add(pl);
+    }
+    addBox(group, propMat(0xd9d6cf), 0.46, 0.17, 0.05, x, 2.46, z);
+  }
+
   // 壁の内側（セル中心側）の位置と、壁から部屋へ向く回転
   function wallFrame(c, side, inset) {
     const x0 = c.gx * CS, z0 = c.gz * CS, cx = x0 + CS / 2, cz = z0 + CS / 2;
@@ -532,32 +647,61 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     return { ...f, x: f.x + ax * dir * room, z: f.z + az * dir * room };
   }
 
-  // ---- 自販機 GLB（1 回だけ読み込んで各アンカーに複製） ----
-  let vendingTemplate = null;
+  // ---- 自販機 GLB：1 回だけ読み込み、全台を部品（マテリアル）ごとの InstancedMesh で描く ----
+  // 台数が増えても draw call は部品数（13）のまま。アンカー（Group）は位置と向きだけを持つ
+  const VENDING_MAX = 64;
+  let vendingParts = null;      // [{ inst, local }]
   let vendingFailed = false;
-  const vendingAnchors = new Set();
-  function fillVendingAnchor(anchor) {
-    if (anchor.userData.filled) return;
-    if (vendingTemplate) {
-      anchor.add(vendingTemplate.clone(true));
-    } else if (vendingFailed) {
-      addBox(anchor, propMat(0xb91c1c, 0x7f1d1d, 0.4), 0.92, 1.8, 0.8, 0, 0.9, 0.0175);
-    } else {
-      return;
+  const vendingAnchors = [];    // インスタンス番号順
+  const _vm = new THREE.Matrix4();
+  function writeVendingInstances() {
+    if (!vendingParts) return;
+    const n = Math.min(vendingAnchors.length, VENDING_MAX);
+    for (const p of vendingParts) {
+      for (let i = 0; i < n; i++) p.inst.setMatrixAt(i, _vm.multiplyMatrices(vendingAnchors[i].matrixWorld, p.local));
+      p.inst.count = n;
+      p.inst.instanceMatrix.needsUpdate = true;
     }
+  }
+  function vendingFallback(anchor) {
+    if (anchor.userData.filled) return;
+    addBox(anchor, propMat(0x6e1518, 0, 0), 0.92, 1.8, 0.7, 0, 0.9, -0.03);
     anchor.userData.filled = true;
+  }
+  function addVendingAnchor(anchor) {
+    anchor.updateWorldMatrix(true, false);
+    vendingAnchors.push(anchor);
+    if (vendingFailed) vendingFallback(anchor);
+    writeVendingInstances();
+  }
+  function removeVendingAnchor(anchor) {
+    const i = vendingAnchors.indexOf(anchor);
+    if (i >= 0) vendingAnchors.splice(i, 1);
+    writeVendingInstances();
   }
   new GLTFLoader().load(
     VENDING_URL,
     (gltf) => {
-      vendingTemplate = gltf.scene;
-      vendingAnchors.forEach(fillVendingAnchor);
+      gltf.scene.updateMatrixWorld(true);
+      const parts = [];
+      gltf.scene.traverse((o) => {
+        if (!o.isMesh) return;
+        const inst = new THREE.InstancedMesh(o.geometry, o.material, VENDING_MAX);
+        inst.count = 0;
+        inst.frustumCulled = false; // インスタンスが散らばるので境界球での判定はしない（13 回の描画で済む）
+        if (o.material.transparent) inst.renderOrder = 2;
+        inst.name = `vending:${o.material.name}`;
+        scene.add(inst);
+        parts.push({ inst, local: o.matrixWorld.clone() });
+      });
+      vendingParts = parts;
+      writeVendingInstances();
     },
     undefined,
     (err) => {
-      console.warn("[three_world] vending GLB の読み込みに失敗。仮の箱で代用します", err);
+      console.warn("[three_world] vending GLB の読み込みに失敗。箱で代用します", err);
       vendingFailed = true;
-      vendingAnchors.forEach(fillVendingAnchor);
+      vendingAnchors.forEach(vendingFallback);
     },
   );
   // GLB の寸法（Blender 書き出し時）：幅 0.92 / 奥行 -0.387〜+0.312（正面 +Z。展示窓は前面に埋め込み）
@@ -641,17 +785,9 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       group.add(hd);
     }
 
-    // ---- プロップ（自販機は GLB、それ以外は第1段階の仮ジオメトリ） ----
+    // ---- プロップ（自販機は GLB、それ以外は落ち着いた色のパーツで組んだ什器） ----
     for (const p of c.props || []) {
-      if (p === "vending" && `${c.gx},${c.gz}` !== GLB_VENDING_CELL) {
-        // 第1段階：GLB は 1 台だけ。ほかの自販機は仮の箱
-        const side = firstWall(c);
-        const f = side ? slideToCorner(c, side, wallFrame(c, side, WALL_T + 0.41), 0.46) : { x: cx, z: cz, ry: 0 };
-        addBox(group, propMat(0x991b1b, 0x7f1d1d, 0.3), 0.92, 1.8, 0.8, f.x, 0.9, f.z, f.ry);
-        addShadow(group, 1.3, 1.15, f.x, f.z, f.ry);
-        solids.push({ cx: f.x, cz: f.z, hx: 0.46, hz: 0.46 });
-        interactAt = { x: f.x + Math.sin(f.ry) * 0.4, z: f.z + Math.cos(f.ry) * 0.4 };
-      } else if (p === "vending") {
+      if (p === "vending") {
         const side = firstWall(c);
         const f = side
           ? slideToCorner(c, side, wallFrame(c, side, WALL_T + VENDING_BACK + 0.01), VENDING_HALF_W)
@@ -675,17 +811,37 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         interactAt = { x: f.x + Math.sin(f.ry) * VENDING_FRONT, z: f.z + Math.cos(f.ry) * VENDING_FRONT }; // 正面パネル
       } else if (p === "pillar") {
         addBand(group, m.wall, 0.68, wh, 0.68, cx, cz, aoW);
+        if (!c.outdoor) {
+          // 柱の足元にも巾木と柔らかい接地影（床に刺さって見えないように）
+          const pb = 0.68 + BASEBOARD_T * 2;
+          addBox(group, m.wall, pb, BASEBOARD_H, pb, cx, BASEBOARD_H / 2, cz).userData.ao = aoBaseboard;
+          addShadow(group, 1.3, 1.3, cx, cz);
+        }
         solids.push({ cx, cz, hx: 0.34, hz: 0.34 });
       } else if (p === "arcade") {
-        addBox(group, propMat(0x2a1640), 0.75, 1.9, 0.7, cx, 0.95, cz);
-        addBox(group, propMat(0x000000, 0x5eead4, 1.2), 0.55, 0.42, 0.02, cx, 1.42, cz + 0.36);
+        addArcade(group, cx, cz);
         addShadow(group, 1.15, 1.1, cx, cz);
         solids.push({ cx, cz, hx: 0.375, hz: 0.35 });
         interactAt = { x: cx, z: cz + 0.35 };
       } else if (p === "escape_gate") {
-        addBox(group, propMat(0x0b3d1f, 0x22c55e, 1.4), 1.2, 2.3, 0.15, cx, 1.15, cz);
+        addExitDoor(group, m, cx, cz);
+        addShadow(group, 1.5, 0.6, cx, cz);
+        solids.push({ cx, cz, hx: 0.62, hz: 0.1 });
+      } else if (p === "exit_sign" && !c.outdoor) {
+        // 天井から吊った誘導灯（開始地点の真上より少し先）
+        addBox(group, propMat(0xd9d6cf), 0.46, 0.17, 0.05, cx, wh - 0.42, cz - 0.6);
+        addBox(group, sashMat, 0.02, 0.33, 0.02, cx - 0.16, wh - 0.17, cz - 0.6);
+        addBox(group, sashMat, 0.02, 0.33, 0.02, cx + 0.16, wh - 0.17, cz - 0.6);
+        for (const sd of [1, -1]) {
+          const pl = new THREE.Mesh(unitPlane, exitMat);
+          pl.scale.set(0.42, 0.14, 1);
+          pl.position.set(cx, wh - 0.42, cz - 0.6 + sd * 0.027);
+          pl.rotation.y = sd > 0 ? 0 : Math.PI;
+          pl.userData.keepUV = true;
+          group.add(pl);
+        }
       } else if (p === "pool_float") {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.1, 8, 16), propMat(0xf472b6));
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.1, 8, 16), propMat(0xd98a9c));
         ring.rotation.x = -Math.PI / 2;
         ring.position.set(cx, 0.56, cz);
         group.add(ring);
@@ -698,7 +854,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         cone.position.set(cx, 0.25, cz);
         group.add(cone);
       } else if (p === "full_sign") {
-        addBox(group, propMat(0x000000, 0xef4444, 1.4), 1.2, 0.5, 0.08, cx, 1.2, cz);
+        addBox(group, propMat(0x3a1414, 0x8a2a24, 0.5), 1.2, 0.5, 0.08, cx, 1.2, cz); // 満車表示（くすんだ赤）
       } else if (p === "white_doorframe") {
         const w = propMat(0xf8fafc);
         addBox(group, w, 0.1, 2.2, 0.12, cx - 0.5, 1.1, cz);
@@ -708,14 +864,14 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         const side = firstWall(c);
         if (side) addWindow(group, m, wallFrame(c, side, WALL_T), 1.6, 1.1, 1.75);
       } else if (p === "floating_window") {
-        addBox(group, propMat(0x1e293b, 0x93c5fd, 0.5), 1.2, 1.0, 0.06, cx, 2.0, cz);
+        addBox(group, propMat(0x1e2530, 0x7f95ad, 0.35), 1.2, 1.0, 0.06, cx, 2.0, cz);
       } else {
         // 壁掛け系：最初に見つかった壁に貼る
         const FACE_PROPS = {
-          painting:    { mat: paintingMat, border: 0.08 },
+          painting:    { mat: paintingMats[(hc >>> 9) % ART_SLOTS], border: 0.08 },
         };
         const WALL_PROPS = {
-          painting:     { w: 0.9, h: 1.1, y: 1.75, mat: propMat(0x5b3a1e) },   // 額縁
+          painting:     { w: 0.9, h: 1.1, y: 1.6, mat: propMat(0x4a3018) },    // 額縁（濃い木）
           house_porch:  { w: 1.2, h: 2.2, y: 1.1,  mat: propMat(0x7c4a24, 0xf59e0b, 0.25) },
           bookshelf:    { w: 2.6, h: 2.4, y: 1.2,  mat: propMat(0x4a2c17) },
           reading_desk: { w: 2.6, h: 2.4, y: 1.2,  mat: propMat(0x4a2c17) },
@@ -734,12 +890,13 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
             const pl = new THREE.Mesh(unitPlane, face.mat);
             pl.scale.set(spec.w - face.border * 2, spec.h - face.border * 2, 1);
             pl.position.set(g.x, spec.y, g.z);
+            pl.userData.keepUV = true;
             pl.rotation.y = g.ry;
             group.add(pl);
           }
           if (p === "bookshelf" || p === "reading_desk") interactAt = { x: f.x + Math.sin(f.ry) * 0.3, z: f.z + Math.cos(f.ry) * 0.3 };
         }
-        // それ以外（exit_sign / bench / diving_board など）は第2段階で GLB 化
+        // それ以外（bench / diving_board など。Level 0 には出ない）は第2段階で GLB 化
       }
     }
 
@@ -823,7 +980,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     if (mounted.has(key)) return;
     const built = buildCell(c);
     scene.add(built.group);
-    for (const a of built.anchors) { vendingAnchors.add(a); fillVendingAnchor(a); }
+    for (const a of built.anchors) addVendingAnchor(a);
     mounted.set(key, built);
     solidsByCell.set(key, built.solids);
     lightsDirty = true;
@@ -834,7 +991,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     if (!built) return;
     scene.remove(built.group);
     built.merged.forEach((g) => g.dispose());
-    for (const a of built.anchors) vendingAnchors.delete(a);
+    for (const a of built.anchors) removeVendingAnchor(a);
     mounted.delete(key);
     solidsByCell.delete(key);
     lightsDirty = true;
@@ -1008,5 +1165,13 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     debugSince = now;
   }
 
-  return { mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo } };
+  // オープニングの「目が慣れる」演出用（トーンマッピングの露出）
+  const BASE_EXPOSURE = renderer.toneMappingExposure;
+  function setExposure(k) { renderer.toneMappingExposure = BASE_EXPOSURE * k; }
+
+  return {
+    mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render,
+    setArtList, setExposure,
+    three: { scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo, artState, vendingCount: () => vendingAnchors.length },
+  };
 }

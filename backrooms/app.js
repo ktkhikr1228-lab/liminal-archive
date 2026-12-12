@@ -82,15 +82,46 @@ import { createWorld } from "./three_world.js";
   const SENS_DEFAULT = 0.22;
   let mouseSens = Number(localStorage.getItem(SENS_KEY)) || SENS_DEFAULT;
 
-  // 1. スーパー地下 3D オープニング
+  // 1. オープニング：Three.js のロビーをそのまま背景に、ゆっくり漂うカメラで見せる。
+  //    「扉を開けて中へ入る」でカメラをプレイヤーの視点まで滑らかに動かし（暗さから目が慣れる露出の変化付き）、そのまま操作開始
   const opStage = document.getElementById("opening-stage");
-  const opWorld = document.getElementById("opening-world");
-  const opDoor = document.getElementById("op-door");
   const opCaption = document.getElementById("op-caption");
+  // 開始セル (0,0) の後ろ寄りから北を見る（開始セルには筐体などの障害物が置かれない。隣のセルは置かれることがある）
+  const OPENING_POSE = { x: CELL_SIZE * 0.5, z: CELL_SIZE * 0.9, yaw: 0, pitch: 1.5 };
+  const ENTER_MS = 2200;
+  const OPENING_EXPOSURE = 0.55;
+  const openingT0 = performance.now();
+  let openingPose = { ...OPENING_POSE };
+  let entering = null; // { t0, from }
+  function openingCamera(now) {
+    if (entering) {
+      const k = Math.min(1, (now - entering.t0) / ENTER_MS);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // ease-in-out
+      const f = entering.from;
+      const bob = Math.sin(k * Math.PI * 4) * 5 * (1 - k); // 踏み出す足取り
+      world.setCamera(f.x + (camX - f.x) * e, f.z + (camZ - f.z) * e, f.yaw + (camYaw - f.yaw) * e, f.pitch + (camPitch - f.pitch) * e, bob);
+      world.setExposure(OPENING_EXPOSURE + (1 - OPENING_EXPOSURE) * e);
+      if (k >= 1) finishOpening();
+      return;
+    }
+    const t = (now - openingT0) / 1000;
+    openingPose = {
+      x: OPENING_POSE.x + Math.sin(t * 0.21) * 16,
+      z: OPENING_POSE.z - Math.min(t * 4, 60),
+      yaw: Math.sin(t * 0.13) * 7,
+      pitch: OPENING_POSE.pitch + Math.sin(t * 0.3) * 0.8,
+    };
+    world.setCamera(openingPose.x, openingPose.z, openingPose.yaw, openingPose.pitch, 0);
+    // 不安定な蛍光灯：たまに一瞬暗くなる
+    world.setExposure(OPENING_EXPOSURE * (Math.random() < 0.015 ? 0.55 : 1));
+  }
 
   function finishOpening() {
     if (!inOpening) return;
     inOpening = false;
+    entering = null;
+    world.setExposure(1);
+    applyCamera();
     document.body.classList.remove("in-opening");
     if (opStage) {
       opStage.classList.add("fade-out");
@@ -124,18 +155,10 @@ import { createWorld } from "./three_world.js";
   }
 
   document.getElementById("btn-open-door")?.addEventListener("click", () => {
-    if (!opDoor || !opWorld) { finishOpening(); return; }
-    opDoor.classList.add("open");
-    if (opCaption) opCaption.textContent = "扉の向こうに、見覚えのある黄ばんだ空間が広がっている……";
-    setTimeout(() => {
-      opWorld.classList.add("stepping-in");
-    }, 550);
-    setTimeout(() => {
-      opDoor.classList.remove("open");
-      opDoor.classList.add("slam");
-      if (opCaption) opCaption.textContent = "バタン！！ 背後で鉄扉が強制的に閉まった。もう戻れない。";
-    }, 1500);
-    setTimeout(finishOpening, 2250);
+    if (!inOpening || entering) return;
+    entering = { t0: performance.now(), from: { ...openingPose } };
+    opStage?.classList.add("entering");
+    if (opCaption) opCaption.textContent = "一歩踏み込むと、背後で鉄扉が閉まる重い音がした。もう戻れない。";
   });
 
   document.getElementById("btn-skip-op")?.addEventListener("click", finishOpening);
@@ -144,6 +167,11 @@ import { createWorld } from "./three_world.js";
   // 額縁絵画の画像は api_art.php 経由で同一オリジンにする（WebGL テクスチャは CORS なしの外部画像を使えない）
   const artSrc = boot.ctx?.art?.ok && boot.ctx.art.url ? `api_art.php?u=${encodeURIComponent(boot.ctx.art.url)}` : "";
   const world = createWorld({ container: viewport, cellSize: CELL_SIZE, artUrl: artSrc });
+  // 額縁に掛ける名画の一覧（Art Institute of Chicago、だめなら Met）。届いた順に各額縁へ
+  fetch("api_art.php?list=1")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d?.items?.length || d?.met?.length) world.setArtList(d.items, d.met); })
+    .catch(() => {});
   // ?debug=1 のときだけ、検証用に描画レイヤーとセルデータを公開する
   if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
     world, cellMap,
@@ -708,6 +736,7 @@ import { createWorld } from "./three_world.js";
       updateEntity(dt);
     }
 
+    if (inOpening) openingCamera(now);
     world.render(now);
     requestAnimationFrame(loop);
   }

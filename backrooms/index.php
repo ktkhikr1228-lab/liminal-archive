@@ -50,27 +50,13 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
 </head>
 <body data-biome="lobby" data-sky="<?= h((string)$ctx['weather']['sky']) ?>" data-mode="normal" class="in-opening" style="<?= $inlineVars ?>">
 
-  <!-- 0. スーパーの地下 3D リアルタイム・オープニング -->
-  <section class="opening-stage" id="opening-stage" aria-label="オープニング：スーパーの地下">
-    <div class="opening-world" id="opening-world">
-      <div class="op-plane op-floor"></div>
-      <div class="op-plane op-ceiling"><div class="op-tube"></div></div>
-      <div class="op-plane op-wall-l"></div>
-      <div class="op-plane op-wall-r"></div>
-      <div class="op-plane op-box b1"></div>
-      <div class="op-plane op-box b2"></div>
-      <!-- 重い鉄扉（開くと奥に黄色い空間が見える） -->
-      <div class="op-plane op-back-glow"></div>
-      <div class="op-plane op-door-frame">
-        <div class="op-door" id="op-door">
-          <span class="op-sign">関係者以外立入禁止<br><small>STAFF ONLY // B2F</small></span>
-          <span class="op-knob"></span>
-        </div>
-      </div>
-    </div>
+  <!-- 0. オープニング：背後は Three.js のロビーをそのまま描画（ゆっくり漂うライブカメラ）。
+       「扉を開けて中へ入る」でカメラがプレイヤーの視点まで滑らかに移り、そのまま操作開始 -->
+  <section class="opening-stage" id="opening-stage" aria-label="オープニング：ロビーの入口">
     <div class="opening-ui" id="opening-ui">
-      <div class="op-loc">SUPERMARKET BASEMENT // 標高 <?= h((string)$ctx['elevation']['elevation']) ?>m 地下</div>
-      <p class="op-caption" id="op-caption">閉店後のスーパーの地下通路。奥の重い鉄扉から、低い蛍光灯の唸り声が聞こえる……。</p>
+      <h2 class="op-title">LIMINAL ARCHIVE</h2>
+      <div class="op-loc">LEVEL 0 // THE LOBBY // 標高 <?= h((string)$ctx['elevation']['elevation']) ?>m 地下</div>
+      <p class="op-caption" id="op-caption">非常階段の鉄扉の隙間から、黄ばんだ空間と蛍光灯の低い唸りが漏れている……。</p>
       <div class="op-btns">
         <button type="button" class="btn-main" id="btn-open-door">🚪 扉を開けて中へ入る</button>
         <button type="button" class="btn-sub" id="btn-skip-op">スキップ</button>
@@ -125,6 +111,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
         <span><?= h((string)$ctx['geo']['source']) ?></span>
         <span><?= h((string)$ctx['water']['source']) ?></span>
         <span><?= h((string)$ctx['art']['source']) ?></span>
+        <span>Art Institute of Chicago API</span>
         <span><?= h((string)$ctx['dog']['source']) ?></span>
         <span><?= h((string)$ctx['elevation']['source']) ?></span>
       </div>

@@ -11,6 +11,11 @@ require_once __DIR__ . '/config.php';
  * - 各区画の中央 3×3（lx=1..3, lz=1..3）は「広い部屋（Room）」
  * - lx=2, lz=2 のラインは隣接区画へ繋がる「幅 1 マスの廊下（Corridor）」
  * - 部屋と廊下の境目には垂れ壁・アーチ（doorway）を配置
+ * - Level 0（ロビー）は区画ごとに空間パターン（lobby_region_kind）を混ぜる：
+ *   standard（3×3 部屋＋十字廊下）/ hall（柱が並ぶ広い無人ホール）/ long（東西・南北に 4 区画続く直線廊下）/
+ *   winding（狭いクランク通路）/ deadend（行き止まりの小部屋）。開始区画 (0, 0) は standard 固定。
+ *   どのパターンも区画の 4 辺の接続口（lx=2 の上下端・lz=2 の左右端）を必ず通行可能にし、
+ *   区画内で接続口どうしをつなぐので、隣の区画と必ず連結する（孤立エリアができない）
  * - 中心 (0, 0) からの距離（DEPTH）が深くなるほど暗く・不安定になり、
  *   深層では敵（融合体 / 規制モード巨大犬）やレア合体空間が出現する
  */
@@ -109,6 +114,80 @@ function get_region_biome_id(int $seed, int $rx, int $rz, bool $isRealDay = true
 }
 
 /**
+ * ロビー区画の形のテンプレート（6×6。行 = lz 0..5、列 = lx 0..5、'#' が通行可能）。
+ * いずれも 4 つの接続口 (2,0) (2,5) (0,2) (5,2) を含み、区画内で 1 つにつながっている
+ */
+const LOBBY_TEMPLATES = [
+    // 狭い曲がりくねった通路（1 マス幅のクランク）
+    'winding' => [
+        ['..#...', '.##...', '##.###', '.#.#..', '.###..', '..#...'],
+        ['..#...', '..###.', '##..##', '.#..#.', '.####.', '..#...'],
+    ],
+    // 十字の廊下から 1〜2 マスの行き止まりの小部屋が生える：(4,1) (4,4) (1,4) が突き当たり
+    'deadend' => [
+        ['..#...', '..#.#.', '######', '..#.#.', '.##.#.', '..#...'],
+    ],
+];
+
+/**
+ * 区画用のハッシュ。coord_hash は abs() のため (x, z) と (x, -z) が似た値になりやすいので、
+ * 座標をずらしてから追加で攪拌する
+ */
+function region_hash(int $seed, int $rx, int $rz, int $salt): int
+{
+    $h = coord_hash($seed, $rx + 4099, $rz + 8209, $salt);
+    $h = (($h ^ ($h >> 15)) * 1274126177) & 0x7fffffff;
+    return $h ^ ($h >> 13);
+}
+
+/**
+ * Level 0（ロビー）の区画 (rx, rz) の空間パターン
+ */
+function lobby_region_kind(int $seed, int $rx, int $rz): string
+{
+    if ($rx === 0 && $rz === 0) {
+        return 'standard'; // 開始区画は従来どおり（遊びやすさを維持）
+    }
+    // 異常に長い直線廊下：同じ行（または列）の 4 区画 ≒ 82m をまとめて廊下だけにする
+    if (region_hash($seed, floor_div_int($rx, 4), $rz, 21) % 13 === 0
+        || region_hash($seed, $rx, floor_div_int($rz, 4), 22) % 13 === 0) {
+        return 'long';
+    }
+    $h = region_hash($seed, $rx, $rz, 23) % 20;
+    if ($h < 7) {
+        return 'standard';
+    }
+    if ($h < 11) {
+        return 'hall';
+    }
+    if ($h < 15) {
+        return 'winding';
+    }
+    return 'deadend';
+}
+
+/**
+ * 区画内の位置 (lx, lz) がパターン $kind で通行可能か
+ */
+function lobby_cell_open(int $seed, int $rx, int $rz, string $kind, int $lx, int $lz): bool
+{
+    switch ($kind) {
+        case 'hall':
+            return true; // 区画全体が 1 つの大空間（柱は generate_world_cell で置く）
+        case 'long':
+            return $lx === 2 || $lz === 2; // 部屋のない十字の廊下だけ
+        case 'winding':
+        case 'deadend':
+            $tpls = LOBBY_TEMPLATES[$kind];
+            $tpl = $tpls[region_hash($seed, $rx, $rz, 24) % count($tpls)];
+            return $tpl[$lz][$lx] === '#';
+        default:
+            // standard：部屋（3×3: lx=1..3, lz=1..3）＋十字の連絡通路（lx=2 または lz=2）
+            return ($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) || $lx === 2 || $lz === 2;
+    }
+}
+
+/**
  * セル (gx, gz) が歩行可能（床がある）かどうか
  */
 function is_cell_walkable(int $seed, int $gx, int $gz): bool
@@ -118,19 +197,18 @@ function is_cell_walkable(int $seed, int $gx, int $gz): bool
     $oz = $gz + 2;
     $lx = pos_mod($ox, 6);
     $lz = pos_mod($oz, 6);
-
-    // 部屋（3×3: lx=1..3, lz=1..3）
-    if ($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) {
-        return true;
-    }
-    // 廊下（十字の連絡通路: lx=2 または lz=2）
-    if ($lx === 2 || $lz === 2) {
-        return true;
-    }
-    // 屋外エリア（parking / dreamcore）は広く開けさせる
     $rx = floor_div_int($ox, 6);
     $rz = floor_div_int($oz, 6);
     $bId = get_region_biome_id($seed, $rx, $rz);
+
+    if ($bId === 'lobby') {
+        return lobby_cell_open($seed, $rx, $rz, lobby_region_kind($seed, $rx, $rz), $lx, $lz);
+    }
+    // 部屋（3×3: lx=1..3, lz=1..3）と十字の連絡通路
+    if (($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) || $lx === 2 || $lz === 2) {
+        return true;
+    }
+    // 屋外エリア（parking / dreamcore）は広く開けさせる
     if ($bId === 'parking' || $bId === 'dreamcore') {
         // ところどころに障害物ブロックを残すだけ
         return (coord_hash($seed, $gx, $gz, 33) % 7) !== 0;
@@ -161,8 +239,10 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
     // レア合体空間フラグ（最深部 dreamcore で駐車場の街灯が光る）
     $isRareHybrid = ($biomeId === 'dreamcore' && $depth >= 55 && (coord_hash($seed, $rx, $rz, 77) % 2 === 0));
 
-    $isRoom = ($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3);
-    $isDoorway = (!$isRoom) && (($lx === 2 && ($lz === 0 || $lz === 4)) || ($lz === 2 && ($lx === 0 || $lx === 4)));
+    $kind = $biomeId === 'lobby' ? lobby_region_kind($seed, $rx, $rz) : 'standard';
+    $isRoom = $kind === 'hall' || ($kind === 'standard' && $lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3);
+    $isDoorway = $kind === 'standard' && (!$isRoom)
+        && (($lx === 2 && ($lz === 0 || $lz === 4)) || ($lz === 2 && ($lx === 0 || $lx === 4)));
 
     // 4 方向の壁（隣接が通行不可なら壁）
     $walls = [
@@ -197,7 +277,32 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
         ];
     } else {
         // 各バイオーム固有のオブジェクト配置
-        if ($biomeId === 'lobby') {
+        $anyWall = $walls['N'] || $walls['S'] || $walls['W'] || $walls['E'];
+        if ($biomeId === 'lobby' && $kind === 'hall') {
+            // 柱が規則正しく並ぶ無人ホール（6.8m 間隔）。壁際にまれに窓・額縁
+            if ($lx % 2 === 1 && $lz % 2 === 1) {
+                $props[] = 'pillar';
+            } elseif ($walls['N'] && ($h % 6 === 0)) {
+                $props[] = 'window_ruin';
+            } elseif ($anyWall && ($h % 7 === 1)) {
+                $props[] = 'painting';
+            }
+        } elseif ($biomeId === 'lobby' && ($kind === 'long' || $kind === 'winding')) {
+            // 一本道・クランク：ほぼ何もない。ごくまれに額縁が 1 枚だけ
+            if ($anyWall && ($h % 11 === 0)) {
+                $props[] = 'painting';
+            }
+        } elseif ($biomeId === 'lobby' && $kind === 'deadend') {
+            // 行き止まりの小部屋にポツンと自販機や額縁
+            if ($lx === 4 && $lz === 4) {
+                $props[] = 'vending';
+                $interact = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
+            } elseif ($lx === 1 && $lz === 4) {
+                $props[] = 'painting';
+            } elseif ($lx === 4 && $lz === 1) {
+                $props[] = ($h % 2 === 0) ? 'window_ruin' : 'painting';
+            }
+        } elseif ($biomeId === 'lobby') {
             if ($isRoom && $lx === 2 && $lz === 2) {
                 $props[] = 'pillar';
             } elseif ($walls['N'] && ($h % 5 === 0)) {
@@ -288,6 +393,7 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
         'isRareHybrid' => $isRareHybrid,
         'isRoom'       => $isRoom,
         'isDoorway'    => $isDoorway,
+        'zone'         => $kind,
         'depth'        => $depth,
         'walls'        => $walls,
         'props'        => $props,
