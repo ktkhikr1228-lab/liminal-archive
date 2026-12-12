@@ -65,7 +65,18 @@ import { createWorld } from "./three_world.js";
     z: CELL_SIZE * -4.5,
     chasing: false,
     cooldownUntil: 0,
+    lastSeen: null,      // 最後に見えた位置 { x, z }
+    lostAt: 0,
   };
+  // 敵の出現：Level 0 では距離ではなく、プレイ開始から一定時間後に遠く（霧の外）へ現れる
+  const ENTITY_SPAWN_MS = 45000;
+  const ENTITY_SPAWN_CELLS = 6;
+  // 敵の速さ（px/秒）。歩き 500・走り 780 より明確に遅く、歩いて逃げ切れる
+  const ENTITY_SPEED_CHASE = 400;
+  const ENTITY_SPEED_ROAM = 140;
+  const ENTITY_SPEED_SEARCH = 260;      // 見失った地点へ向かう速さ
+  const ENTITY_GIVEUP_MS = 3500;        // 見失ってからあきらめるまで
+  let playStartedAt = 0;
   // 捕獲後の無敵時間と、敵を再配置する距離（セル数）
   const CAUGHT_INVINCIBLE_MS = 9000;
   const RESPAWN_MIN_CELLS = 10;
@@ -122,6 +133,7 @@ import { createWorld } from "./three_world.js";
     entering = null;
     world.setExposure(1);
     applyCamera();
+    playStartedAt = performance.now();
     document.body.classList.remove("in-opening");
     if (opStage) {
       opStage.classList.add("fade-out");
@@ -176,6 +188,7 @@ import { createWorld } from "./three_world.js";
   if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
     world, cellMap,
     teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
+    entity, canStand: (x, z) => canStand(x, z), lineOfSight: (...a) => lineOfSight(...a),
   };
 
   function registerCells(cells) {
@@ -273,10 +286,14 @@ import { createWorld } from "./three_world.js";
 
     const nearN = lz < margin, nearS = lz > CELL_SIZE - margin;
     const nearW = lx < margin, nearE = lx > CELL_SIZE - margin;
-    if (nearN && nearW && (!cellMap.has(`${gx - 1},${gz - 1}`))) return false;
-    if (nearN && nearE && (!cellMap.has(`${gx + 1},${gz - 1}`))) return false;
-    if (nearS && nearW && (!cellMap.has(`${gx - 1},${gz + 1}`))) return false;
-    if (nearS && nearE && (!cellMap.has(`${gx + 1},${gz + 1}`))) return false;
+    // 角：斜め隣が無い、または角に接する隣のセルの壁（途中で途切れる仕切り壁の端）がある
+    const wallAt = (dx, dz, side) => cellMap.get(`${gx + dx},${gz + dz}`)?.walls?.[side];
+    const corner = (dx, dz, sx, sz) => !cellMap.has(`${gx + dx},${gz + dz}`)
+      || wallAt(dx, 0, sz) || wallAt(0, dz, sx) || wallAt(dx, dz, sz === "N" ? "S" : "N") || wallAt(dx, dz, sx === "W" ? "E" : "W");
+    if (nearN && nearW && corner(-1, -1, "W", "N")) return false;
+    if (nearN && nearE && corner(1, -1, "E", "N")) return false;
+    if (nearS && nearW && corner(-1, 1, "W", "S")) return false;
+    if (nearS && nearE && corner(1, 1, "E", "S")) return false;
 
     return true;
   }
@@ -315,18 +332,22 @@ import { createWorld } from "./three_world.js";
       if (bHud) bHud.textContent = cell.biomeName;
       stats.biomes.add(cell.biomeName);
 
+      // DEPTH は階層で決まる（Level 0 の間は 0m。横に歩いても増えない）
       if (cell.depth > stats.maxDepth) stats.maxDepth = cell.depth;
       const dHud = document.getElementById("depth-hud");
       if (dHud) {
         const elev = (BASE_ELEV - cell.depth * 0.6).toFixed(1);
-        dHud.textContent = `DEPTH: ${cell.depth}m (標高 ${elev}m)`;
+        dHud.textContent = `LEVEL ${cell.level ?? 0} / DEPTH: ${cell.depth}m (標高 ${elev}m)`;
       }
+    }
 
-      // 深層（depth >= 14）に入ったらエンティティ出現
-      if (!entity.active && cell.depth >= 14) {
+    // プレイ開始から一定時間で、霧の外の通れる場所にエンティティ出現（距離・深さでは決めない）
+    if (!entity.active && !inOpening && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
+      const spot = farSpot(ENTITY_SPAWN_CELLS);
+      if (spot) {
         entity.active = true;
-        entity.x = camX + CELL_SIZE * 2.5;
-        entity.z = camZ - CELL_SIZE * 2.5;
+        entity.x = spot.x;
+        entity.z = spot.z;
       }
     }
 
@@ -360,30 +381,85 @@ import { createWorld } from "./three_world.js";
     }
   }
 
-  // 5. エンティティ AI（遅い覗き込み → 見つかったら歩行より少し速い・ダッシュより遅い）
+  // プレイヤーから n セルほど離れた、読み込み済みの床のセル中心（見つからなければ null）
+  function farSpot(n) {
+    for (let t = 0; t < 24; t++) {
+      const ang = Math.random() * Math.PI * 2;
+      const gx = Math.floor(camX / CELL_SIZE + Math.cos(ang) * n);
+      const gz = Math.floor(camZ / CELL_SIZE + Math.sin(ang) * n);
+      if (cellMap.has(`${gx},${gz}`)) return { x: (gx + 0.5) * CELL_SIZE, z: (gz + 0.5) * CELL_SIZE };
+    }
+    return null;
+  }
+
+  // 見通しの判定：2 点を結ぶ線が壁・未生成のセルを横切らないか（セル単位でたどる）
+  function lineOfSight(x0, z0, x1, z1) {
+    const steps = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 40);
+    let pgx = Math.floor(x0 / CELL_SIZE), pgz = Math.floor(z0 / CELL_SIZE);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const gx = Math.floor((x0 + (x1 - x0) * t) / CELL_SIZE), gz = Math.floor((z0 + (z1 - z0) * t) / CELL_SIZE);
+      if (gx === pgx && gz === pgz) continue;
+      const from = cellMap.get(`${pgx},${pgz}`), to = cellMap.get(`${gx},${gz}`);
+      if (!from || !to) return false;
+      if (gx > pgx && from.walls.E) return false;
+      if (gx < pgx && from.walls.W) return false;
+      if (gz > pgz && from.walls.S) return false;
+      if (gz < pgz && from.walls.N) return false;
+      if (gx !== pgx && gz !== pgz) {
+        // 斜めにまたいだ：間の 2 セルのどちらかが抜けていれば見える
+        const a = cellMap.get(`${gx},${pgz}`), b = cellMap.get(`${pgx},${gz}`);
+        if (!a && !b) return false;
+      }
+      pgx = gx; pgz = gz;
+    }
+    return true;
+  }
+
+  // 5. エンティティ AI（ゆっくり徘徊 → 見えたら追う。歩き・走りより遅い。
+  //    壁の陰に入って見失わせると、最後に見た場所へ向かってからあきらめる → 角を曲がって巻ける）
   function updateEntity(dt) {
     if (!entity.active || inOpening || modalOpen) return;
 
     // 捕獲直後の無敵時間：敵は遠くで止まり、追跡も捕獲もしない
     if (performance.now() < entity.cooldownUntil) {
       entity.chasing = false;
+      entity.lastSeen = null;
       world.setEntity(true, entity.x, entity.z);
       if (dangerPulse) dangerPulse.style.opacity = "0";
       return;
     }
 
+    const now = performance.now();
     const dx = camX - entity.x;
     const dz = camZ - entity.z;
     const dist = Math.hypot(dx, dz);
 
-    // 懐中電灯が ON だと遠くから見つかりやすい（OFF なら隠れやすい）
-    const detectRange = flashlightOn ? 1100 : 520;
-    entity.chasing = dist < detectRange;
+    // 懐中電灯が ON だと遠くから見つかりやすい（OFF なら隠れやすい）。見通しが無ければ気づかない（ごく近くを除く）
+    const detectRange = flashlightOn ? 850 : 420;
+    const sees = dist < detectRange && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
+    if (sees) {
+      entity.chasing = true;
+      entity.lastSeen = { x: camX, z: camZ };
+      entity.lostAt = 0;
+    } else if (entity.chasing) {
+      if (!entity.lostAt) entity.lostAt = now;
+      if (now - entity.lostAt > ENTITY_GIVEUP_MS) {
+        entity.chasing = false;
+        entity.lastSeen = null;
+      }
+    }
 
-    const speed = entity.chasing ? 540 : 185; // 歩行(500)より少し速く、走り(780)より遅い！
-    if (dist > 40) {
-      entity.x += (dx / dist) * speed * dt;
-      entity.z += (dz / dist) * speed * dt;
+    // 移動先：見えていればプレイヤー、見失っていれば最後に見た場所、それ以外はプレイヤーの方へゆっくり徘徊
+    let tx = camX, tz = camZ, speed = ENTITY_SPEED_ROAM;
+    if (sees) speed = ENTITY_SPEED_CHASE;
+    else if (entity.chasing && entity.lastSeen) {
+      tx = entity.lastSeen.x; tz = entity.lastSeen.z; speed = ENTITY_SPEED_SEARCH;
+    }
+    const mx = tx - entity.x, mz = tz - entity.z, md = Math.hypot(mx, mz);
+    if (md > 40) {
+      entity.x += (mx / md) * speed * dt;
+      entity.z += (mz / md) * speed * dt;
     }
 
     // 常にプレイヤーのほうを向く（Three.js 側で回転）
@@ -391,12 +467,12 @@ import { createWorld } from "./three_world.js";
 
     // 画面端の赤 / ピンク点滅（距離が近いほど強い）
     if (dangerPulse) {
-      const intensity = Math.max(0, Math.min(0.92, 1 - dist / 900));
+      const intensity = Math.max(0, Math.min(0.85, 1 - dist / 800));
       dangerPulse.style.opacity = intensity.toFixed(2);
     }
 
     // 捕獲判定（無敵時間中はここまで来ない）
-    if (dist < 95) {
+    if (dist < 85) {
       triggerCaught();
     }
   }

@@ -4,7 +4,11 @@
  * - 天井照明はカメラ近くの数灯だけ実ライト（PointLight プール）、残りは発光パネル
  * - 霧・バイオーム別の背景色（屋外は透明にして CSS の空レイヤーを見せる）
  * - RoomEnvironment の環境マップで金属マテリアルが暗くならないようにする
- * - 自販機はすべて assets/models/test_vending.glb（InstancedMesh で全台まとめて描画。当たり判定あり）
+ * - 自販機・事務机・パイプ椅子は assets/models/ の GLB（test_vending / desk / chair）。
+ *   GLB の部品（マテリアル）ごとの InstancedMesh で全台まとめて描画し、接地影と当たり判定を付ける
+ * - Level 0 はオープンプラン：太い角柱（太さ・位置がセルごとに少しずつ違う）、途中で途切れる仕切り壁、
+ *   ドア枠付きの開口、床の案内ライン。壁の上端には廻り縁、下端には巾木
+ * - 天井の蛍光灯は位置・向き・間隔に不規則さを入れ、一部を消灯・減光（数セル単位の暗い一角もできる）
  *   自販機は壁際かつ部屋の隅に寄せ、通路側に余裕を持たせる
  * - 額縁絵画は実在の名画（api_art.php?list=1：Art Institute of Chicago の IIIF を CORS で直接、だめならプロキシ、
  *   さらにだめなら Met）。額縁ごとに ART_SLOTS 枠のどれかを割り当て、違う絵が並ぶようにする
@@ -43,6 +47,8 @@ const PANEL_EMISSIVE = 3.2;
 // 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
 const FOG_NEAR = 6, FOG_FAR = 20, CAMERA_FAR = 26;
 const VENDING_URL = "assets/models/test_vending.glb";
+const DESK_URL = "assets/models/desk.glb";     // 1.2 × 0.7 × 0.72m、正面（引き出し側）+Z
+const CHAIR_URL = "assets/models/chair.glb";   // パイプ椅子 0.44 × 0.5 × 0.82m、正面（座る人の向き）+Z
 
 // バイオーム別の色（style.css の配色を踏襲）
 const BIOMES = {
@@ -245,8 +251,9 @@ function wallpaperize(colorTex, normalTex) {
   });
 }
 // 床・天井はセル 3.4m あたりの枚数（整数なのでセル境界で模様が揃う）。
+// 床のカーペットは 1 リピート 1.7m（近くで毛足の質感が見える大きさ）。
 // 天井テクスチャは 6×6 枚のボードなので 1 枚/セル → ボード 1 枚 ≒ 57cm（実際のオフィス天井と同程度）
-const CELL_DIV_FLOOR = 3, CELL_DIV_CEIL = 1;
+const CELL_DIV_FLOOR = 2, CELL_DIV_CEIL = 1;
 
 // 接地影（中心が濃く外へぼける黒の円）
 const blobShadowTex = () => {
@@ -287,7 +294,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
 
   // 間接光：天井側は蛍光灯の暖白、地面側はカーペットの照り返し（くすんだ黄土色）。
   // 控えめにして、天井照明の直下と、壁の四隅・廊下の奥との明暗差（光溜まり）を出す
-  const HEMI_SKY = 0xf1e7cc, HEMI_GROUND = 0x8a7448, HEMI_LOBBY = 0.5;
+  const HEMI_SKY = 0xf1e7cc, HEMI_GROUND = 0x8a7448, HEMI_LOBBY = 0.4; // 消灯した一角が暗く沈むよう控えめ
   const hemi = new THREE.HemisphereLight(HEMI_SKY, HEMI_GROUND, HEMI_LOBBY);
   scene.add(hemi);
 
@@ -343,7 +350,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       };
       wall = std(b.wall, t.wall, TILE_WALL, { normalScale: new THREE.Vector2(1.6, 1.6) });
       header = wall; // 垂れ壁も壁と同じ質感（陰影は頂点カラーの擬似 AO で付ける）
-      floor = std(b.floor, t.floor, null, { normalScale: new THREE.Vector2(1.2, 1.2) });
+      floor = std(b.floor, t.floor, null, { normalScale: new THREE.Vector2(1.2, 1.2), aoMapIntensity: 1.25 });
       ceil = std(b.ceil, t.ceil, null);
       floor.userData.cellUV = "floor";
       ceil.userData.cellUV = "ceil";
@@ -363,6 +370,8 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       floor, wall, ceil, header,
       light: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
       lightBad: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
+      lightDim: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE * 0.32 }),
+      lightOff: new THREE.MeshStandardMaterial({ color: 0x8d8a82, roughness: 0.55, emissive: b.light, emissiveIntensity: 0.03 }), // 消えた管（乳白のカバー）
     };
     biomeMats.set(biome, m);
     return m;
@@ -536,6 +545,41 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   // 巾木（高さ 9cm・厚み 1.5cm）：壁と同じマテリアルで頂点カラーを焦げ茶寄りにし、draw call を増やさない
   const BASEBOARD_H = 0.09, BASEBOARD_T = 0.015, BASEBOARD_TINT = [0.5, 0.43, 0.33];
   const aoBaseboard = (x, y) => (y > BASEBOARD_H - 1e-3 ? BASEBOARD_TINT.map((v) => v * 1.12) : BASEBOARD_TINT.map((v) => v * 0.8));
+  // 廻り縁：壁より少し明るいクリーム色。下面だけわずかに暗く（天井の影）
+  const CROWN_H = 0.055, CROWN_T = 0.02, CROWN_TINT = [0.95, 0.9, 0.78];
+  const aoCrown = (x, y) => (y < 3 ? CROWN_TINT.map((v) => v * 0.82) : CROWN_TINT);
+  // ドア枠付きの開口：幅 1.4m・高さ 2.15m、壁厚 0.24m（隣のセル側には壁を立てない）
+  const DOOR_W = 1.4, DOOR_H = 2.15, DOOR_WALL_T = 0.24;
+  const casingMat = new THREE.MeshStandardMaterial({ color: 0x5d574c, roughness: 0.5, metalness: 0.4 }); // 塗装鋼のドア枠
+  // 床の案内テープ（くすんだ黄色。わずかに浮かせ、床と同一平面にしない）
+  const tapeMat = new THREE.MeshStandardMaterial({ color: 0xa8892e, roughness: 0.65, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+
+  // 天井の蛍光灯：基本は 1 マスおきの市松だが、セルごとに位置（±45cm）・向き（たまに 90°）・有無をずらす。
+  // 数セル単位（3×3）で「暗い一角」を作り、そこでは消灯・減光が多い。開始地点の周りは常に点灯
+  const lightHash = (x, z, salt) => {
+    let h = (Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(salt, 2246822519)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return (h ^ (h >>> 16)) >>> 0;
+  };
+  function ceilingLight(c, hc) {
+    if ((c.props || []).includes("pillar")) return null;            // 柱の中に埋まるので付けない
+    const h = lightHash(c.gx, c.gz, 7);
+    const on = (c.gx + c.gz) % 2 === 0 ? h % 9 !== 0 : h % 11 === 0; // 市松から少し欠け、たまに増える
+    if (!on) return null;
+    const nearStart = Math.abs(c.gx) <= 2 && Math.abs(c.gz) <= 2;
+    let state = "on";
+    if (!nearStart && BIOMES[c.biome]?.pbr) {
+      const dark = lightHash(Math.floor(c.gx / 3), Math.floor(c.gz / 3), 11) % 4 === 0;
+      const r = (h >>> 8) % 100;
+      if (dark) state = r < 55 ? "off" : r < 85 ? "dim" : "on";
+      else state = r < 8 ? "off" : r < 18 ? "dim" : "on";
+    }
+    const j = nearStart ? 0 : 0.45;
+    return {
+      dx: (((h >>> 12) % 101) / 50 - 1) * j, dz: (((h >>> 19) % 101) / 50 - 1) * j,
+      rot: !nearStart && (h >>> 26) % 4 === 0, state,
+    };
+  }
   // 接地影（足元に 1 枚）
   function addShadow(group, w, d, x, z, ry = 0) {
     const sh = new THREE.Mesh(unitPlane, shadowMat);
@@ -647,68 +691,74 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     return { ...f, x: f.x + ax * dir * room, z: f.z + az * dir * room };
   }
 
-  // ---- 自販機 GLB：1 回だけ読み込み、全台を部品（マテリアル）ごとの InstancedMesh で描く ----
-  // 台数が増えても draw call は部品数（13）のまま。アンカー（Group）は位置と向きだけを持つ
-  const VENDING_MAX = 64;
-  let vendingParts = null;      // [{ inst, local }]
-  let vendingFailed = false;
-  const vendingAnchors = [];    // インスタンス番号順
+  // ---- GLB の什器（自販機・事務机・椅子）：種類ごとに 1 回だけ読み込み、部品（マテリアル）ごとの InstancedMesh で全台を描く ----
+  // 台数が増えても draw call は部品数（自販機 13・机 2・椅子 2）のまま。アンカー（Group）は位置と向きだけを持つ
   const _vm = new THREE.Matrix4();
-  function writeVendingInstances() {
-    if (!vendingParts) return;
-    const n = Math.min(vendingAnchors.length, VENDING_MAX);
-    for (const p of vendingParts) {
-      for (let i = 0; i < n; i++) p.inst.setMatrixAt(i, _vm.multiplyMatrices(vendingAnchors[i].matrixWorld, p.local));
-      p.inst.count = n;
-      p.inst.instanceMatrix.needsUpdate = true;
-    }
-  }
-  function vendingFallback(anchor) {
-    if (anchor.userData.filled) return;
-    addBox(anchor, propMat(0x6e1518, 0, 0), 0.92, 1.8, 0.7, 0, 0.9, -0.03);
-    anchor.userData.filled = true;
-  }
-  function addVendingAnchor(anchor) {
-    anchor.updateWorldMatrix(true, false);
-    vendingAnchors.push(anchor);
-    if (vendingFailed) vendingFallback(anchor);
-    writeVendingInstances();
-  }
-  function removeVendingAnchor(anchor) {
-    const i = vendingAnchors.indexOf(anchor);
-    if (i >= 0) vendingAnchors.splice(i, 1);
-    writeVendingInstances();
-  }
-  new GLTFLoader().load(
-    VENDING_URL,
-    (gltf) => {
+  function makeInstancer(url, max, label, fallback) {
+    let parts = null;      // [{ inst, local }]
+    let failed = false;
+    const anchors = [];    // インスタンス番号順
+    const write = () => {
+      if (!parts) return;
+      const n = Math.min(anchors.length, max);
+      for (const p of parts) {
+        for (let i = 0; i < n; i++) p.inst.setMatrixAt(i, _vm.multiplyMatrices(anchors[i].matrixWorld, p.local));
+        p.inst.count = n;
+        p.inst.instanceMatrix.needsUpdate = true;
+      }
+    };
+    const fill = (anchor) => {
+      if (anchor.userData.filled) return;
+      fallback(anchor);
+      anchor.userData.filled = true;
+    };
+    new GLTFLoader().load(url, (gltf) => {
       gltf.scene.updateMatrixWorld(true);
-      const parts = [];
+      const list = [];
       gltf.scene.traverse((o) => {
         if (!o.isMesh) return;
-        const inst = new THREE.InstancedMesh(o.geometry, o.material, VENDING_MAX);
+        const inst = new THREE.InstancedMesh(o.geometry, o.material, max);
         inst.count = 0;
-        inst.frustumCulled = false; // インスタンスが散らばるので境界球での判定はしない（13 回の描画で済む）
+        inst.frustumCulled = false; // インスタンスが散らばるので境界球での判定はしない
         if (o.material.transparent) inst.renderOrder = 2;
-        inst.name = `vending:${o.material.name}`;
+        inst.name = `${label}:${o.material.name}`;
         scene.add(inst);
-        parts.push({ inst, local: o.matrixWorld.clone() });
+        list.push({ inst, local: o.matrixWorld.clone() });
       });
-      vendingParts = parts;
-      writeVendingInstances();
-    },
-    undefined,
-    (err) => {
-      console.warn("[three_world] vending GLB の読み込みに失敗。箱で代用します", err);
-      vendingFailed = true;
-      vendingAnchors.forEach(vendingFallback);
-    },
-  );
+      parts = list;
+      write();
+    }, undefined, (err) => {
+      console.warn(`[three_world] ${label} GLB の読み込みに失敗。箱で代用します`, err);
+      failed = true;
+      anchors.forEach(fill);
+    });
+    return {
+      add(anchor) {
+        anchor.updateWorldMatrix(true, false);
+        anchors.push(anchor);
+        if (failed) fill(anchor);
+        write();
+      },
+      remove(anchor) {
+        const i = anchors.indexOf(anchor);
+        if (i >= 0) anchors.splice(i, 1);
+        write();
+      },
+      count: () => anchors.length,
+    };
+  }
+  const furnMat = propMat(0x5a5650, 0, 0);
+  const instancers = {
+    vending: makeInstancer(VENDING_URL, 64, "vending", (a) => addBox(a, propMat(0x6e1518, 0, 0), 0.92, 1.8, 0.7, 0, 0.9, -0.03)),
+    desk: makeInstancer(DESK_URL, 96, "desk", (a) => addBox(a, furnMat, 1.2, 0.72, 0.7, 0, 0.36, 0)),
+    chair: makeInstancer(CHAIR_URL, 128, "chair", (a) => addBox(a, furnMat, 0.42, 0.45, 0.4, 0, 0.225, 0)),
+  };
+  const DESK_W = 1.2, DESK_D = 0.7, CHAIR_HALF = 0.23;
   // GLB の寸法（Blender 書き出し時）：幅 0.92 / 奥行 -0.387〜+0.312（正面 +Z。展示窓は前面に埋め込み）
   const VENDING_BACK = 0.387, VENDING_FRONT = 0.32, VENDING_HALF_W = 0.46;
 
   // ---- セル生成 ----
-  const mounted = new Map();   // key → { group, lights: [{pos, color, bad}], solids: [box], anchors }
+  const mounted = new Map();   // key → { group, lights: [{pos, color, bad, k}], solids: [box], anchors: [{kind, anchor}] }
   const solidsByCell = new Map();
 
   function buildCell(c) {
@@ -720,6 +770,20 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     const solids = [];
     const anchors = [];
     let interactAt = null;   // [E] の反応位置（プロップの正面）。null ならセル中心
+    const addAnchor = (kind, x, z, ry) => {
+      const anchor = new THREE.Group();
+      anchor.position.set(x, 0, z);
+      anchor.rotation.y = ry;
+      group.add(anchor);
+      anchors.push({ kind, anchor });
+      return anchor;
+    };
+    // ry は椅子の正面（座った人の向き、GLB の +Z）の向き
+    const addChair = (grp, sol, x, z, ry) => {
+      addAnchor("chair", x, z, ry);
+      addShadow(grp, 0.75, 0.75, x, z, ry);
+      sol.push({ cx: x, cz: z, hx: CHAIR_HALF, hz: CHAIR_HALF });
+    };
 
     // セルごとの UV 回転（90° 単位）とオフセット：同じ模様の連続感を抑える
     const hc = (Math.imul(c.gx, 73856093) ^ Math.imul(c.gz, 19349663)) >>> 0;
@@ -743,9 +807,14 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       ceil.userData.ao = aoEdges(c, 0.8);
       ceil.userData.cellUV = cellUV;
       group.add(ceil);
-      if ((c.gx + c.gz) % 2 === 0) {
-        addBox(group, c.lightBad ? m.lightBad : m.light, 1.15, 0.04, 0.48, cx, wh - 0.02, cz);
-        lights.push({ pos: new THREE.Vector3(cx, wh - 0.06, cz), color: BIOMES[c.biome]?.light ?? 0xfffbe0, bad: !!c.lightBad });
+      const lp = ceilingLight(c, hc);
+      if (lp) {
+        const lx = cx + lp.dx, lz = cz + lp.dz;
+        const pm = lp.state === "off" ? m.lightOff : lp.state === "dim" ? m.lightDim : c.lightBad ? m.lightBad : m.light;
+        addBox(group, pm, lp.rot ? 0.48 : 1.15, 0.04, lp.rot ? 1.15 : 0.48, lx, wh - 0.02, lz);
+        if (lp.state !== "off") {
+          lights.push({ pos: new THREE.Vector3(lx, wh - 0.06, lz), color: BIOMES[c.biome]?.light ?? 0xfffbe0, bad: !!c.lightBad, k: lp.state === "dim" ? 0.3 : 1 });
+        }
       }
     }
 
@@ -774,6 +843,50 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       if (c.walls.S) bb(CS, bt, cx, z0 + CS - bt / 2);
       if (c.walls.W) bb(bt, CS, x0 + bt / 2, cz);
       if (c.walls.E) bb(bt, CS, x0 + CS - bt / 2, cz);
+      // 廻り縁（天井との境目の細い縁）
+      const ct = WALL_T + CROWN_T, cy = wh - CROWN_H / 2;
+      const cr = (w, d, x, z) => { addBox(group, m.wall, w, CROWN_H, d, x, cy, z).userData.ao = aoCrown; };
+      if (c.walls.N) cr(CS, ct, cx, z0 + ct / 2);
+      if (c.walls.S) cr(CS, ct, cx, z0 + CS - ct / 2);
+      if (c.walls.W) cr(ct, CS, x0 + ct / 2, cz);
+      if (c.walls.E) cr(ct, CS, x0 + CS - ct / 2, cz);
+    }
+
+    // ドア枠付きの開口（小部屋の辺）：両脇の壁と上の垂れ壁、塗装鋼の枠。部屋側のセルにだけ描く
+    for (const d of (!c.outdoor && c.headers) || []) {
+      const alongX = d === "N" || d === "S";
+      const ex = d === "W" ? x0 : d === "E" ? x0 + CS : cx;   // 辺の中心
+      const ez = d === "N" ? z0 : d === "S" ? z0 + CS : cz;
+      const nx = d === "W" ? 1 : d === "E" ? -1 : 0, nz = d === "N" ? 1 : d === "S" ? -1 : 0; // 部屋の内向き
+      const T = DOOR_WALL_T, px = ex + nx * T / 2, pz = ez + nz * T / 2;
+      const seg = (CS - DOOR_W) / 2;
+      for (const sd of [-1, 1]) {
+        const o = sd * (DOOR_W / 2 + seg / 2);
+        const sx = alongX ? px + o : px, sz = alongX ? pz : pz + o;
+        addBand(group, m.wall, alongX ? seg : T, wh, alongX ? T : seg, sx, sz, aoW);
+        solids.push({ cx: sx, cz: sz, hx: alongX ? seg / 2 : T / 2, hz: alongX ? T / 2 : seg / 2 });
+        // 枠（縦）
+        const jo = sd * (DOOR_W / 2 - 0.03);
+        addBox(group, casingMat, alongX ? 0.06 : T + 0.03, DOOR_H, alongX ? T + 0.03 : 0.06,
+          alongX ? px + jo : px, DOOR_H / 2, alongX ? pz : pz + jo);
+      }
+      addBox(group, m.wall, alongX ? DOOR_W : T, wh - DOOR_H, alongX ? T : DOOR_W, px, (wh + DOOR_H) / 2, pz);
+      addBox(group, casingMat, alongX ? DOOR_W : T + 0.03, 0.06, alongX ? T + 0.03 : DOOR_W, px, DOOR_H + 0.03, pz);
+    }
+
+    // 床の案内ライン（くすんだ黄色のテープ。数セルごとに矢印）
+    if (c.guide && !c.outdoor) {
+      const ax = c.guide.axis === "x";
+      addBox(group, tapeMat, ax ? CS : 0.05, 0.004, ax ? 0.05 : CS, cx, 0.002, cz);
+      if (c.guide.arrow) {
+        const th = ax ? -Math.PI / 2 : Math.PI; // 矢印の向き：+x / +z
+        for (const sx of [-1, 1]) {
+          // ローカル（-z 向き）で先端 (0,-0.2) から (±0.2, 0.05) への棒を、th だけ回して置く
+          const lx = sx * 0.1, lz = -0.075, phi = Math.atan2(sx * 0.2, 0.25);
+          const wx = cx + lx * Math.cos(th) + lz * Math.sin(th), wz = cz - lx * Math.sin(th) + lz * Math.cos(th);
+          addBox(group, tapeMat, 0.05, 0.004, Math.hypot(0.2, 0.25) + 0.03, wx, 0.002, wz, th + phi);
+        }
+      }
     }
 
     // 部屋⇔廊下の境目の垂れ壁
@@ -792,11 +905,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         const f = side
           ? slideToCorner(c, side, wallFrame(c, side, WALL_T + VENDING_BACK + 0.01), VENDING_HALF_W)
           : { x: cx, z: cz, ry: 0 };
-        const anchor = new THREE.Group();
-        anchor.position.set(f.x, 0, f.z);
-        anchor.rotation.y = f.ry;
-        group.add(anchor);
-        anchors.push(anchor);
+        addAnchor("vending", f.x, f.z, f.ry);
         // 接地影（本体の中心は正面方向へ (FRONT-BACK)/2 ずれている）
         const so = (VENDING_FRONT - VENDING_BACK) / 2;
         addShadow(group, 1.3, 1.2, f.x + Math.sin(f.ry) * so, f.z + Math.cos(f.ry) * so, f.ry);
@@ -810,14 +919,44 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         });
         interactAt = { x: f.x + Math.sin(f.ry) * VENDING_FRONT, z: f.z + Math.cos(f.ry) * VENDING_FRONT }; // 正面パネル
       } else if (p === "pillar") {
-        addBand(group, m.wall, 0.68, wh, 0.68, cx, cz, aoW);
+        // 太い角柱。太さ（0.9〜1.35m）と位置のずれはサーバー側で決める（c.pillar = [幅 cm, ずれ x, ずれ z]）
+        const [pwCm, oxCm, ozCm] = c.pillar || [68, 0, 0];
+        const pw = pwCm / 100, ppx = cx + oxCm / 100, ppz = cz + ozCm / 100;
+        addBand(group, m.wall, pw, wh, pw, ppx, ppz, aoW);
         if (!c.outdoor) {
-          // 柱の足元にも巾木と柔らかい接地影（床に刺さって見えないように）
-          const pb = 0.68 + BASEBOARD_T * 2;
-          addBox(group, m.wall, pb, BASEBOARD_H, pb, cx, BASEBOARD_H / 2, cz).userData.ao = aoBaseboard;
-          addShadow(group, 1.3, 1.3, cx, cz);
+          // 柱の足元にも巾木と柔らかい接地影（床に刺さって見えないように）、上端に廻り縁
+          const pb = pw + BASEBOARD_T * 2, pc = pw + CROWN_T * 2;
+          addBox(group, m.wall, pb, BASEBOARD_H, pb, ppx, BASEBOARD_H / 2, ppz).userData.ao = aoBaseboard;
+          addBox(group, m.wall, pc, CROWN_H, pc, ppx, wh - CROWN_H / 2, ppz).userData.ao = aoCrown;
+          addShadow(group, pw + 0.65, pw + 0.65, ppx, ppz);
         }
-        solids.push({ cx, cz, hx: 0.34, hz: 0.34 });
+        solids.push({ cx: ppx, cz: ppz, hx: pw / 2, hz: pw / 2 });
+      } else if (p === "desk") {
+        // 事務机：壁に背を付け、部屋の隅へ寄せる。向きは数度ずらし、椅子は手前に少し乱れた向きで
+        const side = firstWall(c);
+        const r = (k) => ((hc >>> k) % 1000) / 1000; // 0〜1 の擬似乱数（セル固定）
+        const base = side
+          ? slideToCorner(c, side, wallFrame(c, side, WALL_T + DESK_D / 2 + 0.05), DESK_W / 2 + 0.1)
+          : { x: cx, z: cz, ry: r(3) * Math.PI * 2 };
+        const ry = base.ry + (r(5) - 0.5) * 0.12;
+        const fx = Math.sin(base.ry), fz = Math.cos(base.ry); // 正面（部屋側）
+        const sl = side ? (r(7) - 0.5) * 0.3 : 0;              // 壁に沿ったずれ
+        const dx = base.x + fz * sl, dz = base.z - fx * sl;
+        addAnchor("desk", dx, dz, ry);
+        addShadow(group, DESK_W + 0.5, DESK_D + 0.45, dx, dz, ry);
+        const along = Math.abs(fx) > 0.5;
+        solids.push({ cx: dx, cz: dz, hx: (along ? DESK_D : DESK_W) / 2 + 0.03, hz: (along ? DESK_W : DESK_D) / 2 + 0.03 });
+        // 椅子：机の手前（引いた状態）。たまに大きく離れて斜めを向いている
+        const away = r(11) < 0.3;
+        const dist = DESK_D / 2 + (away ? 0.95 : 0.42);
+        const side2 = (r(13) - 0.5) * (away ? 1.0 : 0.4);
+        const chx = dx + fx * dist - fz * side2, chz = dz + fz * dist + fx * side2;
+        const chy = base.ry + Math.PI + (away ? (r(17) - 0.5) * 2.4 : (r(17) - 0.5) * 0.6); // 机（壁）の方を向く
+        addChair(group, solids, chx, chz, chy);
+      } else if (p === "chair") {
+        // 広い空間の真ん中にポツンと 1 脚（中心から少しずらし、向きはばらばら）
+        const r = (k) => ((hc >>> k) % 1000) / 1000;
+        addChair(group, solids, cx + (r(3) - 0.5) * 1.2, cz + (r(7) - 0.5) * 1.2, r(11) * Math.PI * 2);
       } else if (p === "arcade") {
         addArcade(group, cx, cz);
         addShadow(group, 1.15, 1.1, cx, cz);
@@ -980,7 +1119,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     if (mounted.has(key)) return;
     const built = buildCell(c);
     scene.add(built.group);
-    for (const a of built.anchors) addVendingAnchor(a);
+    for (const a of built.anchors) instancers[a.kind].add(a.anchor);
     mounted.set(key, built);
     solidsByCell.set(key, built.solids);
     lightsDirty = true;
@@ -991,7 +1130,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     if (!built) return;
     scene.remove(built.group);
     built.merged.forEach((g) => g.dispose());
-    for (const a of built.anchors) removeVendingAnchor(a);
+    for (const a of built.anchors) instancers[a.kind].remove(a.anchor);
     mounted.delete(key);
     solidsByCell.delete(key);
     lightsDirty = true;
@@ -1133,7 +1272,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     for (const m of biomeMats.values()) m.lightBad.emissiveIntensity = PANEL_EMISSIVE * flick;
     lightPool.forEach((pl, i) => {
       const L = activeLights[i];
-      if (L) pl.intensity = 11 * (L.bad ? flick : 1);
+      if (L) pl.intensity = 11 * (L.k ?? 1) * (L.bad ? flick : 1);
     });
 
     // 右クリック ズーム（縦画角を滑らかに切り替える）
@@ -1172,6 +1311,6 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   return {
     mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render,
     setArtList, setExposure,
-    three: { scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo, artState, vendingCount: () => vendingAnchors.length },
+    three: { scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo, artState, vendingCount: () => instancers.vending.count(), furnitureCount: () => ({ desk: instancers.desk.count(), chair: instancers.chair.count() }) },
   };
 }

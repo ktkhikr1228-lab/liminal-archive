@@ -91,7 +91,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     <span class="rec">● REC</span>
     <span class="cam" id="biome-hud">黄ばんだ廊下 / ロビー</span>
     <span class="clock" id="vhs-clock"><?= h((string)$ctx['loadedAt']) ?></span>
-    <span class="depth-hud" id="depth-hud">DEPTH: 0m (標高 <?= h((string)$ctx['elevation']['elevation']) ?>m)</span>
+    <span class="depth-hud" id="depth-hud">LEVEL 0 / DEPTH: 0m (標高 <?= h((string)$ctx['elevation']['elevation']) ?>m)</span>
   </header>
 
   <!-- 左上：観測レポート＆API ステータス（折りたたみ可） -->

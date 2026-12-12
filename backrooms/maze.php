@@ -11,13 +11,16 @@ require_once __DIR__ . '/config.php';
  * - 各区画の中央 3×3（lx=1..3, lz=1..3）は「広い部屋（Room）」
  * - lx=2, lz=2 のラインは隣接区画へ繋がる「幅 1 マスの廊下（Corridor）」
  * - 部屋と廊下の境目には垂れ壁・アーチ（doorway）を配置
- * - Level 0（ロビー）は区画ごとに空間パターン（lobby_region_kind）を混ぜる：
- *   standard（3×3 部屋＋十字廊下）/ hall（柱が並ぶ広い無人ホール）/ long（東西・南北に 4 区画続く直線廊下）/
- *   winding（狭いクランク通路）/ deadend（行き止まりの小部屋）。開始区画 (0, 0) は standard 固定。
- *   どのパターンも区画の 4 辺の接続口（lx=2 の上下端・lz=2 の左右端）を必ず通行可能にし、
- *   区画内で接続口どうしをつなぐので、隣の区画と必ず連結する（孤立エリアができない）
- * - 中心 (0, 0) からの距離（DEPTH）が深くなるほど暗く・不安定になり、
- *   深層では敵（融合体 / 規制モード巨大犬）やレア合体空間が出現する
+ * - Level 0（ロビー）は「境界が曖昧なオープンプラン」。区画ごとにレイアウト（lobby_region_layout）を作る：
+ *   open（全面が床。太い角柱と途中で途切れる仕切り壁、一部に床の案内ライン）が主体、
+ *   office（オープンフロアの中に壁で半ば囲われた小部屋。広い開口部かドア枠でつながる）、
+ *   winding / deadend（少し狭い通路・行き止まり。たまに混ざって緩急をつける）。
+ *   開始区画 (0, 0) は 3×3 の部屋（start）で、四方の開口からオープンフロアへ出る。
+ *   壁は「隣が床でない」辺のほか、床どうしの間の仕切り壁（区画内の辺だけ）でも立つ。
+ *   どのレイアウトも区画の 4 辺の接続口（lx=2 の上下端・lz=2 の左右端）を床にし、
+ *   仕切り壁は区画内の連結を BFS で確かめてから足すので、孤立エリアはできない
+ * - DEPTH は「階層」で決まる（Level 0 の間は 0。横に歩いても増えない）。
+ *   距離で暗く・不安定になる演出はやめ、空間全体を一定の不気味さにする
  */
 
 const WORLD_CELL_SIZE = 340;
@@ -114,16 +117,16 @@ function get_region_biome_id(int $seed, int $rx, int $rz, bool $isRealDay = true
 }
 
 /**
- * ロビー区画の形のテンプレート（6×6。行 = lz 0..5、列 = lx 0..5、'#' が通行可能）。
+ * 狭い区画のテンプレート（6×6。行 = lz 0..5、列 = lx 0..5、'#' が通行可能）。
  * いずれも 4 つの接続口 (2,0) (2,5) (0,2) (5,2) を含み、区画内で 1 つにつながっている
  */
 const LOBBY_TEMPLATES = [
-    // 狭い曲がりくねった通路（1 マス幅のクランク）
+    // 少し狭いクランク通路（1 マス幅）
     'winding' => [
         ['..#...', '.##...', '##.###', '.#.#..', '.###..', '..#...'],
         ['..#...', '..###.', '##..##', '.#..#.', '.####.', '..#...'],
     ],
-    // 十字の廊下から 1〜2 マスの行き止まりの小部屋が生える：(4,1) (4,4) (1,4) が突き当たり
+    // 十字の通路から 1〜2 マスの行き止まりが生える：(4,1) (4,4) (1,4) が突き当たり
     'deadend' => [
         ['..#...', '..#.#.', '######', '..#.#.', '.##.#.', '..#...'],
     ],
@@ -141,50 +144,234 @@ function region_hash(int $seed, int $rx, int $rz, int $salt): int
 }
 
 /**
- * Level 0（ロビー）の区画 (rx, rz) の空間パターン
+ * Level 0（ロビー）の区画 (rx, rz) の種類
  */
 function lobby_region_kind(int $seed, int $rx, int $rz): string
 {
     if ($rx === 0 && $rz === 0) {
-        return 'standard'; // 開始区画は従来どおり（遊びやすさを維持）
-    }
-    // 異常に長い直線廊下：同じ行（または列）の 4 区画 ≒ 82m をまとめて廊下だけにする
-    if (region_hash($seed, floor_div_int($rx, 4), $rz, 21) % 13 === 0
-        || region_hash($seed, $rx, floor_div_int($rz, 4), 22) % 13 === 0) {
-        return 'long';
+        return 'start';
     }
     $h = region_hash($seed, $rx, $rz, 23) % 20;
-    if ($h < 7) {
-        return 'standard';
-    }
     if ($h < 11) {
-        return 'hall';
+        return 'open';     // 55%：広大なオープンプラン
     }
-    if ($h < 15) {
-        return 'winding';
+    if ($h < 16) {
+        return 'office';   // 25%：半ば囲われた小部屋
     }
-    return 'deadend';
+    return $h < 18 ? 'winding' : 'deadend'; // 20%：狭い通路・行き止まり
 }
 
 /**
- * 区画内の位置 (lx, lz) がパターン $kind で通行可能か
+ * 区画内の連結チェック：通行可能なセルが（仕切り壁を避けて）すべて接続口 (2,0) から行けるか
  */
-function lobby_cell_open(int $seed, int $rx, int $rz, string $kind, int $lx, int $lz): bool
+function lobby_layout_connected(array $open, array $hw, array $vw): bool
 {
-    switch ($kind) {
-        case 'hall':
-            return true; // 区画全体が 1 つの大空間（柱は generate_world_cell で置く）
-        case 'long':
-            return $lx === 2 || $lz === 2; // 部屋のない十字の廊下だけ
-        case 'winding':
-        case 'deadend':
-            $tpls = LOBBY_TEMPLATES[$kind];
-            $tpl = $tpls[region_hash($seed, $rx, $rz, 24) % count($tpls)];
-            return $tpl[$lz][$lx] === '#';
-        default:
-            // standard：部屋（3×3: lx=1..3, lz=1..3）＋十字の連絡通路（lx=2 または lz=2）
-            return ($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) || $lx === 2 || $lz === 2;
+    $seen = ['2,0' => true];
+    $q = [[2, 0]];
+    while ($q) {
+        [$x, $z] = array_pop($q);
+        $next = [];
+        if ($z > 0 && !isset($hw["$x," . ($z - 1)])) $next[] = [$x, $z - 1];
+        if ($z < 5 && !isset($hw["$x,$z"])) $next[] = [$x, $z + 1];
+        if ($x > 0 && !isset($vw[($x - 1) . ",$z"])) $next[] = [$x - 1, $z];
+        if ($x < 5 && !isset($vw["$x,$z"])) $next[] = [$x + 1, $z];
+        foreach ($next as [$nx, $nz]) {
+            if ($open[$nz][$nx] && !isset($seen["$nx,$nz"])) {
+                $seen["$nx,$nz"] = true;
+                $q[] = [$nx, $nz];
+            }
+        }
     }
+    for ($z = 0; $z < 6; $z++) {
+        for ($x = 0; $x < 6; $x++) {
+            if ($open[$z][$x] && !isset($seen["$x,$z"])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * 区画 (rx, rz) のレイアウト（メモ化）。
+ * - open[lz][lx]：床があるか
+ * - hw["lx,lz"]：(lx,lz) と (lx,lz+1) の間の仕切り壁 / vw["lx,lz"]：(lx,lz) と (lx+1,lz) の間の仕切り壁
+ * - pillars["lx,lz"]：太い角柱 [幅 cm, セル中心からのずれ x, z (cm)]
+ * - headers["lx,lz"]：その辺の上に垂れ壁（ドア枠）を付ける方向の一覧
+ * - room["lx,lz"]：小部屋の中 / guide：案内ラインの向き（'x' は lz=2 の行、'z' は lx=2 の列）
+ */
+function lobby_region_layout(int $seed, int $rx, int $rz): array
+{
+    static $memo = [];
+    $key = "$seed:$rx:$rz";
+    if (isset($memo[$key])) {
+        return $memo[$key];
+    }
+    if (count($memo) > 4096) {
+        $memo = [];
+    }
+    $kind = lobby_region_kind($seed, $rx, $rz);
+    $r = fn(int $salt): int => region_hash($seed, $rx, $rz, $salt);
+    $open = array_fill(0, 6, array_fill(0, 6, true));
+    $hw = [];
+    $vw = [];
+    $pillars = [];
+    $headers = [];
+    $room = [];
+    $guide = null;
+
+    if ($kind === 'winding' || $kind === 'deadend') {
+        $tpls = LOBBY_TEMPLATES[$kind];
+        $tpl = $tpls[$r(24) % count($tpls)];
+        for ($z = 0; $z < 6; $z++) {
+            for ($x = 0; $x < 6; $x++) {
+                $open[$z][$x] = $tpl[$z][$x] === '#';
+            }
+        }
+    } else {
+        // 小部屋：start は中央 3×3、office は 2〜3 × 2〜3 の部屋を区画の内側に
+        if ($kind === 'start') {
+            [$x0, $z0, $w, $d] = [1, 1, 3, 3];
+        } elseif ($kind === 'office') {
+            $w = 2 + $r(31) % 2;
+            $d = 2 + $r(32) % 2;
+            $x0 = 1 + $r(33) % (5 - $w);
+            $z0 = 1 + $r(34) % (5 - $d);
+        }
+        if (isset($x0)) {
+            for ($z = $z0; $z < $z0 + $d; $z++) {
+                for ($x = $x0; $x < $x0 + $w; $x++) {
+                    $room["$x,$z"] = true;
+                }
+            }
+            // 部屋の外周の辺：[壁の種類, キー, 部屋側のセル, 部屋側から見た向き]
+            $edges = [];
+            for ($x = $x0; $x < $x0 + $w; $x++) {
+                $edges[] = ['h', "$x," . ($z0 - 1), "$x,$z0", 'N'];
+                $edges[] = ['h', "$x," . ($z0 + $d - 1), "$x," . ($z0 + $d - 1), 'S'];
+            }
+            for ($z = $z0; $z < $z0 + $d; $z++) {
+                $edges[] = ['v', ($x0 - 1) . ",$z", "$x0,$z", 'W'];
+                $edges[] = ['v', ($x0 + $w - 1) . ",$z", ($x0 + $w - 1) . ",$z", 'E'];
+            }
+            // 開口部：start は四方の接続口の列・行（ドア枠付き）。office は 1〜2 か所（2 辺ぶんの広い開口か、ドア枠付きの 1 辺）
+            $gaps = [];
+            if ($kind === 'start') {
+                foreach ($edges as $i => $e) {
+                    [$cx, $cz] = array_map('intval', explode(',', $e[2]));
+                    if (($e[3] === 'N' || $e[3] === 'S') ? $cx === 2 : $cz === 2) {
+                        $gaps[$i] = 'door';
+                    }
+                }
+            } else {
+                $n = 1 + $r(35) % 2;
+                for ($k = 0; $k < $n; $k++) {
+                    $i = $r(36 + $k) % count($edges);
+                    $wide = $r(40 + $k) % 2 === 0;
+                    $gaps[$i] = $wide ? 'wide' : 'door';
+                    if ($wide) {
+                        // 同じ向きの隣の辺もまとめて開ける
+                        foreach ([$i - 2, $i + 2] as $j) {
+                            if (isset($edges[$j]) && $edges[$j][3] === $edges[$i][3]) {
+                                $gaps[$j] = 'wide';
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            foreach ($edges as $i => $e) {
+                if (isset($gaps[$i])) {
+                    if ($gaps[$i] === 'door') {
+                        $headers[$e[2]][] = $e[3];
+                    }
+                    continue;
+                }
+                if ($e[0] === 'h') {
+                    $hw[$e[1]] = true;
+                } else {
+                    $vw[$e[1]] = true;
+                }
+            }
+        }
+
+        // 太い角柱：奇数行・奇数列の候補に確率で置き、位置を少しずらす（規則的なようで揃っていない）
+        $pp = $kind === 'open' ? 70 : 35;
+        for ($z = 1; $z < 6; $z += 2) {
+            for ($x = 1; $x < 6; $x += 2) {
+                if (isset($room["$x,$z"]) || $kind === 'start') {
+                    continue;
+                }
+                $ph = coord_hash($seed, $rx * 6 + $x, $rz * 6 + $z, 51);
+                if ($ph % 100 < $pp) {
+                    $pillars["$x,$z"] = [90 + ($ph >> 7) % 4 * 15, (($ph >> 9) % 81) - 40, (($ph >> 13) % 81) - 40];
+                }
+            }
+        }
+
+        if ($kind === 'open') {
+            // 床の案内ライン（3 区画に 1 つ）。ラインを横切る仕切り壁は立てない
+            if ($r(60) % 3 === 0) {
+                $guide = $r(61) % 2 === 0 ? 'x' : 'z';
+            }
+            // 途中で途切れる仕切り壁：1〜3 マスの長さで 2〜4 本。区画内の連結を確かめてから足す
+            $runs = 2 + $r(50) % 3;
+            for ($i = 0; $i < $runs; $i++) {
+                $a = $r(70 + $i);
+                $len = 1 + ($a >> 3) % 3;
+                $alongX = ($a >> 6) % 2 === 0;
+                $sx = ($a >> 8) % 6;
+                $sz = ($a >> 11) % 6;
+                $try = [];
+                for ($k = 0; $k < $len; $k++) {
+                    if ($alongX) {
+                        $x = $sx + $k;
+                        if ($x > 5 || $sz > 4 || ($guide === 'z' && $x === 2)) {
+                            break;
+                        }
+                        $try['h'][] = "$x,$sz";
+                    } else {
+                        $z = $sz + $k;
+                        if ($z > 5 || $sx > 4 || ($guide === 'x' && $z === 2)) {
+                            break;
+                        }
+                        $try['v'][] = "$sx,$z";
+                    }
+                }
+                $nh = $hw;
+                $nv = $vw;
+                foreach ($try['h'] ?? [] as $k2) $nh[$k2] = true;
+                foreach ($try['v'] ?? [] as $k2) $nv[$k2] = true;
+                if ($try && lobby_layout_connected($open, $nh, $nv)) {
+                    $hw = $nh;
+                    $vw = $nv;
+                }
+            }
+        }
+    }
+    return $memo[$key] = [
+        'kind' => $kind, 'open' => $open, 'hw' => $hw, 'vw' => $vw,
+        'pillars' => $pillars, 'headers' => $headers, 'room' => $room, 'guide' => $guide,
+    ];
+}
+
+/**
+ * Level 0 で、セル (gx, gz) の dir 側の辺に仕切り壁があるか（区画内の辺だけ。区画の境目には立てない）
+ */
+function lobby_edge_wall(int $seed, int $gx, int $gz, string $dir): bool
+{
+    $ox = $gx + 2;
+    $oz = $gz + 2;
+    $lx = pos_mod($ox, 6);
+    $lz = pos_mod($oz, 6);
+    $L = lobby_region_layout($seed, floor_div_int($ox, 6), floor_div_int($oz, 6));
+    switch ($dir) {
+        case 'N': return $lz > 0 && isset($L['hw']["$lx," . ($lz - 1)]);
+        case 'S': return $lz < 5 && isset($L['hw']["$lx,$lz"]);
+        case 'W': return $lx > 0 && isset($L['vw'][($lx - 1) . ",$lz"]);
+        case 'E': return $lx < 5 && isset($L['vw']["$lx,$lz"]);
+    }
+    return false;
 }
 
 /**
@@ -202,7 +389,7 @@ function is_cell_walkable(int $seed, int $gx, int $gz): bool
     $bId = get_region_biome_id($seed, $rx, $rz);
 
     if ($bId === 'lobby') {
-        return lobby_cell_open($seed, $rx, $rz, lobby_region_kind($seed, $rx, $rz), $lx, $lz);
+        return lobby_region_layout($seed, $rx, $rz)['open'][$lz][$lx];
     }
     // 部屋（3×3: lx=1..3, lz=1..3）と十字の連絡通路
     if (($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) || $lx === 2 || $lz === 2) {
@@ -234,22 +421,37 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
 
     $biomeId = get_region_biome_id($seed, $rx, $rz, $isRealDay);
     $biome = WORLD_BIOMES[$biomeId];
-    $depth = (int)round(hypot($gx, $gz) * 4.5);
+    // DEPTH は階層で決まる（Level 0 は 0。横移動では増えない。Level 1 以降へ遷移したら 階層 × 100m などで増やす）
+    $level = 0;
+    $depth = $level * 100;
 
     // レア合体空間フラグ（最深部 dreamcore で駐車場の街灯が光る）
     $isRareHybrid = ($biomeId === 'dreamcore' && $depth >= 55 && (coord_hash($seed, $rx, $rz, 77) % 2 === 0));
 
-    $kind = $biomeId === 'lobby' ? lobby_region_kind($seed, $rx, $rz) : 'standard';
-    $isRoom = $kind === 'hall' || ($kind === 'standard' && $lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3);
-    $isDoorway = $kind === 'standard' && (!$isRoom)
+    $L = $biomeId === 'lobby' ? lobby_region_layout($seed, $rx, $rz) : null;
+    $kind = $L ? $L['kind'] : 'standard';
+    $inRoom = $L ? isset($L['room']["$lx,$lz"]) : false;
+    $isRoom = $L ? ($kind === 'open' || $inRoom) : ($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3);
+    $isDoorway = !$L && (!$isRoom)
         && (($lx === 2 && ($lz === 0 || $lz === 4)) || ($lz === 2 && ($lx === 0 || $lx === 4)));
+    $pillar = $L['pillars']["$lx,$lz"] ?? null;
+    $headers = $L['headers']["$lx,$lz"] ?? [];
+    $guide = null;
+    if ($L && $L['guide'] !== null) {
+        $onLine = $L['guide'] === 'x' ? $lz === 2 : $lx === 2;
+        if ($onLine) {
+            $along = $L['guide'] === 'x' ? $lx : $lz;
+            $guide = ['axis' => $L['guide'], 'arrow' => $along % 3 === 1];
+        }
+    }
 
-    // 4 方向の壁（隣接が通行不可なら壁）
+    // 4 方向の壁（隣接が通行不可、または仕切り壁）
+    $edge = fn(string $d): bool => $L !== null && lobby_edge_wall($seed, $gx, $gz, $d);
     $walls = [
-        'N' => !is_cell_walkable($seed, $gx, $gz - 1),
-        'S' => !is_cell_walkable($seed, $gx, $gz + 1),
-        'W' => !is_cell_walkable($seed, $gx - 1, $gz),
-        'E' => !is_cell_walkable($seed, $gx + 1, $gz),
+        'N' => !is_cell_walkable($seed, $gx, $gz - 1) || $edge('N'),
+        'S' => !is_cell_walkable($seed, $gx, $gz + 1) || $edge('S'),
+        'W' => !is_cell_walkable($seed, $gx - 1, $gz) || $edge('W'),
+        'E' => !is_cell_walkable($seed, $gx + 1, $gz) || $edge('E'),
     ];
 
     $h = coord_hash($seed, $gx, $gz, 99);
@@ -278,44 +480,43 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
     } else {
         // 各バイオーム固有のオブジェクト配置
         $anyWall = $walls['N'] || $walls['S'] || $walls['W'] || $walls['E'];
-        if ($biomeId === 'lobby' && $kind === 'hall') {
-            // 柱が規則正しく並ぶ無人ホール（6.8m 間隔）。壁際にまれに窓・額縁
-            if ($lx % 2 === 1 && $lz % 2 === 1) {
-                $props[] = 'pillar';
-            } elseif ($walls['N'] && ($h % 6 === 0)) {
-                $props[] = 'window_ruin';
-            } elseif ($anyWall && ($h % 7 === 1)) {
-                $props[] = 'painting';
-            }
-        } elseif ($biomeId === 'lobby' && ($kind === 'long' || $kind === 'winding')) {
-            // 一本道・クランク：ほぼ何もない。ごくまれに額縁が 1 枚だけ
-            if ($anyWall && ($h % 11 === 0)) {
-                $props[] = 'painting';
-            }
-        } elseif ($biomeId === 'lobby' && $kind === 'deadend') {
-            // 行き止まりの小部屋にポツンと自販機や額縁
-            if ($lx === 4 && $lz === 4) {
+        $wallCount = (int)$walls['N'] + (int)$walls['S'] + (int)$walls['W'] + (int)$walls['E'];
+        if ($biomeId === 'lobby' && ($kind === 'winding' || $kind === 'deadend')) {
+            // 狭い通路・行き止まり：ほぼ何もない。行き止まりにポツンと自販機や額縁
+            if ($kind === 'deadend' && $lx === 4 && $lz === 4) {
                 $props[] = 'vending';
                 $interact = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
-            } elseif ($lx === 1 && $lz === 4) {
+            } elseif ($kind === 'deadend' && $lx === 1 && $lz === 4) {
                 $props[] = 'painting';
-            } elseif ($lx === 4 && $lz === 1) {
-                $props[] = ($h % 2 === 0) ? 'window_ruin' : 'painting';
+            } elseif ($kind === 'deadend' && $lx === 4 && $lz === 1) {
+                $props[] = ($h % 2 === 0) ? 'window_ruin' : 'desk';
+            } elseif ($anyWall && ($h % 11 === 0)) {
+                $props[] = 'painting';
             }
         } elseif ($biomeId === 'lobby') {
-            if ($isRoom && $lx === 2 && $lz === 2) {
+            // オープンフロア・小部屋：太い角柱、壁際の机・額縁・窓・自販機、ぽつんと置かれた椅子
+            if ($pillar !== null) {
                 $props[] = 'pillar';
-            } elseif ($walls['N'] && ($h % 5 === 0)) {
-                $props[] = 'window_ruin';
-            } elseif ($walls['W'] && ($h % 6 === 1)) {
+            } elseif ($inRoom && $anyWall && ($h % 3 === 0)) {
+                $props[] = 'desk'; // 小部屋の壁際に机（椅子付き）
+            } elseif (!is_cell_walkable($seed, $gx, $gz - 1) && ($h % 9 === 0)) {
+                $props[] = 'window_ruin'; // 窓は外周の壁だけ（仕切り壁には付けない）
+            } elseif ($anyWall && ($h % 8 === 1)) {
                 $props[] = 'painting';
-            } elseif ($isRoom && ($h % 9 === 2)) {
+            } elseif ($anyWall && ($h % 13 === 2)) {
                 $props[] = 'vending';
                 $interact = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
-            } elseif ($isRoom && ($h % 11 === 3)) {
+            } elseif ($anyWall && ($h % 10 === 3)) {
+                $props[] = 'desk';
+            } elseif ($guide === null && $wallCount === 0 && ($h % 17 === 4)) {
+                $props[] = 'chair'; // 広い空間の真ん中に椅子が 1 脚だけ
+            } elseif ($guide === null && $kind === 'open' && ($h % 31 === 5)) {
                 $term = GAME_TERMINALS[$h % count(GAME_TERMINALS)];
                 $props[] = 'arcade';
                 $interact = ['kind' => 'arcade', 'label' => '[E] ' . $term['name'] . ' を覗き込む', 'term' => $term];
+            } elseif ($guide === null && $kind === 'open' && ($h % 151 === 6)) {
+                $props[] = 'escape_gate';
+                $interact = ['kind' => 'report', 'label' => '[E] 観測記録をまとめて脱出する（調査報告書）'];
             }
         } elseif ($biomeId === 'poolrooms') {
             if ($isRoom && $lx === 2 && $lz === 2) {
@@ -375,11 +576,7 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
             }
         }
 
-        // 深層（depth >= 25）の部屋中央にたまに「脱出＆調査報告書ゲート」を配置
-        if ($isRoom && $lx === 2 && $lz === 2 && $depth >= 25 && ($h % 13 === 0) && $interact === null) {
-            $props[] = 'escape_gate';
-            $interact = ['kind' => 'report', 'label' => '[E] 観測記録をまとめて脱出する（調査報告書）'];
-        }
+        // （脱出ゲートは Level 0 のオープンフロアにまれに置く。距離による出現条件は廃止）
     }
 
     return [
@@ -394,11 +591,16 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
         'isRoom'       => $isRoom,
         'isDoorway'    => $isDoorway,
         'zone'         => $kind,
+        'inRoom'       => $inRoom,
+        'level'        => $level,
+        'pillar'       => $pillar,
+        'headers'      => $headers,
+        'guide'        => $guide,
         'depth'        => $depth,
         'walls'        => $walls,
         'props'        => $props,
         'interact'     => $interact,
-        'lightBad'     => ($h % 5 === 0) || ($depth >= 40 && $h % 2 === 0),
+        'lightBad'     => ($h % 13 === 0), // 不調な蛍光灯（距離では増やさない）
     ];
 }
 
