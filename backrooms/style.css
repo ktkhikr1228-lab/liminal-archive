@@ -533,8 +533,13 @@ body[data-mode="dog"] .danger-pulse {
 
 .quick-bar {
   position: fixed; top: 40px; right: 14px; z-index: 12;
-  display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 440px;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 440px;
 }
+.quick-items { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+/* 既定は折りたたみ：画面に出るのは小さな「⚙ メニュー」だけ */
+.quick-bar.collapsed .quick-items { display: none; }
+.quick-bar.collapsed .btn-menu { opacity: 0.62; }
+.quick-bar.collapsed .btn-menu:hover { opacity: 1; }
 .btn-chip, .btn-mini, .btn-main, .btn-sub {
   font-family: inherit; cursor: pointer; border-radius: 4px; font-weight: 700;
 }

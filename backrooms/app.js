@@ -554,6 +554,17 @@ import { createWorld } from "./three_world.js";
   }
   btnLight?.addEventListener("click", toggleFlashlight);
 
+  // 右上のメニュー（既定は折りたたみ。M キーでも開閉、画面をクリックしてプレイに戻ると閉じる）
+  const quickBar = document.getElementById("quick-bar");
+  const btnMenu = document.getElementById("btn-menu");
+  function setMenuOpen(open) {
+    quickBar?.classList.toggle("collapsed", !open);
+    btnMenu?.setAttribute("aria-expanded", String(open));
+    if (btnMenu) btnMenu.textContent = open ? "⚙ 閉じる" : "⚙ メニュー";
+  }
+  btnMenu?.addEventListener("click", () => setMenuOpen(quickBar?.classList.contains("collapsed")));
+  document.getElementById("viewport")?.addEventListener("mousedown", () => setMenuOpen(false));
+
   btnToggleHud?.addEventListener("click", () => {
     hudTouched = true;
     setHudCollapsed(!hudPanel?.classList.contains("collapsed"));
@@ -641,6 +652,7 @@ import { createWorld } from "./three_world.js";
     if (e.target instanceof HTMLInputElement) return; // 感度スライダーなどの操作中
     if (k === "f") { toggleFlashlight(); return; }
     if (k === "e") { triggerInteract(); return; }
+    if (k === "m") { setMenuOpen(quickBar?.classList.contains("collapsed")); return; }
     keys.add(k);
   });
   window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));

@@ -10,6 +10,9 @@
  * - ロビー（Level 0）はクリーンな写真寄り：実写 PBR 4 マップ（assets/textures/lobby/）、ワールド座標 UV、
  *   頂点カラーの擬似 AO（壁の床際・天井際、床・天井の壁際）、巾木、自販機・筐体の接地影
  *   他のセルの自販機は第1段階では仮の箱（第2段階で GLB 化）
+ * - 壁紙は実写カラーに縦縞＋約 90cm 間隔の継ぎ目を合成。窓はアルミサッシ＋すりガラス越しの夜景
+ * - 天井照明の実ライトは下向きのスポット（天井を照らさず床・壁に光溜まりを作る）。
+ *   EffectComposer＋UnrealBloomPass（高しきい値・低強度・1/2 解像度）で蛍光灯パネルと自販機の内照だけ滲ませる
  *
  * 座標系：app.js は CSS 時代の px 単位（1px = 1cm、y は下向き、床 y=+160px）。
  * ここでは 1 unit = 1m、y 上向き、床 y=0、目の高さ 1.6m に変換する。
@@ -17,7 +20,11 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const PX = 0.01;           // app.js の px → m
 const EYE_H = 1.6;         // 目の高さ（CSS の floorY=160px）
@@ -25,6 +32,11 @@ const WALL_T = 0.12;       // 壁の厚み（各セルの内側に張る）
 const FOV_DEG = 62;        // 縦画角。広すぎない建築写真寄り
 const FOV_ZOOM_DEG = 40;   // 右クリック ズーム時（旧 CSS perspective 580px → 960px と同じ倍率）
 const MAX_LIGHTS = 6;      // 実ライトにする天井照明の数
+// Bloom：トーンマッピング前（HDR）の輝度で判定。発光パネル（emissive 3.2）と自販機の内照だけが超える値にする
+const BLOOM = { strength: 0.25, radius: 0.2, threshold: 1.0, scale: 0.5 }; // scale：Bloom 用バッファの解像度倍率
+// ぼかしの段ごとの重み（既定 1.0〜0.2）。大きい段を弱め、画面全体に霞がかからないようにする
+const BLOOM_FACTORS = [1.0, 0.6, 0.3, 0.12, 0.04];
+const PANEL_EMISSIVE = 3.2;
 // 描画距離：app.js の VIEW_RADIUS（13×13 セル）の端は最短でも 6×3.4 ≒ 20.4m 先。
 // 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
 const FOG_NEAR = 6, FOG_FAR = 20, CAMERA_FAR = 26;
@@ -99,27 +111,62 @@ const portraitFallbackTex = () => canvasTexture(256, 320, (g, w, h) => {
   g.beginPath(); g.ellipse(w * 0.5, h * 0.33, w * 0.17, h * 0.1, 0, Math.PI, Math.PI * 2); g.fill();
   speckle(g, w, h, 0.06, 3000);                              // 古い油絵のひび
 }, 1, 1, 4);
-// 窓の向こうの廃墟（夜空・崩れたビル・隙間の怪物の目）
-const ruinWindowTex = () => canvasTexture(512, 352, (g, w, h) => {
-  const sky = g.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, "#0b1222"); sky.addColorStop(1, "#334155");
-  g.fillStyle = sky; g.fillRect(0, 0, w, h);
-  g.fillStyle = "#05070c";
-  const bld = [[0.02, 0.45, 0.16], [0.2, 0.3, 0.14], [0.37, 0.55, 0.12], [0.62, 0.25, 0.2], [0.85, 0.5, 0.14]];
-  for (const [x, top, bw] of bld) g.fillRect(x * w, top * h, bw * w, h);
-  g.fillStyle = "rgba(253,224,71,0.55)";                     // まばらな窓明かり
-  for (let i = 0; i < 18; i++) g.fillRect(((i * 97) % 100) / 100 * w, (0.55 + ((i * 37) % 40) / 100) * h, 5, 7);
-  g.fillStyle = "#fef08a";                                   // 隙間の怪物の目
-  g.beginPath(); g.arc(w * 0.565, h * 0.62, 3, 0, Math.PI * 2); g.fill();
-  g.fillStyle = "#475569";                                   // 窓の十字の桟
-  g.fillRect(w / 2 - 6, 0, 12, h); g.fillRect(0, h / 2 - 6, w, 12);
+// すりガラス越しの夜景：低解像度で描いた景色（暗い空・廃墟のシルエット・街明かり・人影）を
+// 拡大＋ぼかしで滲ませ、すりガラスの粒子と内側からの白っぽい曇りを重ねる（くっきりは描かない）
+const frostedWindowTex = () => canvasTexture(512, 352, (g, w, h) => {
+  const sw = 96, shh = 66;
+  const sc = document.createElement("canvas");
+  sc.width = sw; sc.height = shh;
+  const s = sc.getContext("2d");
+  const sky = s.createLinearGradient(0, 0, 0, shh);
+  sky.addColorStop(0, "#07090f"); sky.addColorStop(0.55, "#161a24"); sky.addColorStop(0.8, "#3a3128"); sky.addColorStop(1, "#1a1612");
+  s.fillStyle = sky; s.fillRect(0, 0, sw, shh);
+  // 崩れたビルのシルエット（上端をぎざぎざに）
+  s.fillStyle = "#06070a";
+  const bld = [[0, 0.52, 0.17], [0.15, 0.36, 0.13], [0.3, 0.6, 0.1], [0.42, 0.42, 0.16], [0.62, 0.3, 0.12], [0.76, 0.5, 0.1], [0.88, 0.4, 0.14]];
+  for (const [x, top, bw] of bld) {
+    s.beginPath(); s.moveTo(x * sw, shh);
+    const steps = 5;
+    for (let i = 0; i <= steps; i++) {
+      const jag = ((i * 37 + x * 100) % 7) / 7 * 0.06;
+      s.lineTo((x + bw * i / steps) * sw, (top + jag) * shh);
+    }
+    s.lineTo((x + bw) * sw, shh); s.fill();
+  }
+  // 滲む街明かり（暖色と青白をまばらに）
+  const lights = [[0.08, 0.7, "255,196,120"], [0.2, 0.55, "255,214,160"], [0.47, 0.62, "190,210,255"], [0.5, 0.74, "255,190,110"],
+    [0.66, 0.45, "255,220,170"], [0.8, 0.66, "255,200,130"], [0.92, 0.58, "200,220,255"], [0.35, 0.82, "255,180,100"]];
+  for (const [x, y, c] of lights) {
+    const r = s.createRadialGradient(x * sw, y * shh, 0, x * sw, y * shh, 3.2);
+    r.addColorStop(0, `rgba(${c},0.9)`); r.addColorStop(1, `rgba(${c},0)`);
+    s.fillStyle = r; s.fillRect(x * sw - 4, y * shh - 4, 8, 8);
+  }
+  // ガラスのすぐ向こうに立つ、かすかな人影（右寄り）
+  s.fillStyle = "rgba(4,4,6,0.55)";
+  s.beginPath(); s.ellipse(sw * 0.71, shh * 0.5, 3.2, 3.8, 0, 0, Math.PI * 2); s.fill();
+  s.beginPath(); s.ellipse(sw * 0.71, shh * 0.95, 9, 16, 0, 0, Math.PI * 2); s.fill();
+  // 拡大＋ぼかし（filter 非対応のブラウザでも、2 段の拡大補間でぼける）
+  const mid = document.createElement("canvas");
+  mid.width = 192; mid.height = 132;
+  const m = mid.getContext("2d");
+  m.imageSmoothingEnabled = true; m.imageSmoothingQuality = "high";
+  m.drawImage(sc, 0, 0, mid.width, mid.height);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  if ("filter" in g) g.filter = "blur(7px)";
+  g.drawImage(mid, -12, -12, w + 24, h + 24);
+  g.filter = "none";
+  // すりガラス：内側の光を拾う白っぽい曇り（下ほど濃い）＋細かな粒子
+  const haze = g.createLinearGradient(0, 0, 0, h);
+  haze.addColorStop(0, "rgba(150,150,145,0.10)"); haze.addColorStop(1, "rgba(175,170,160,0.22)");
+  g.fillStyle = haze; g.fillRect(0, 0, w, h);
+  speckle(g, w, h, 0.045, 9000);
 }, 1, 1, 4);
 
 // ---- 実写 PBR（ロビー）。color だけ sRGB、normal / roughness / ao はリニア ----
 const PBR_BASE = "assets/textures/lobby/";
 function loadPbr(loader, part, aniso) {
   const load = (name, srgb) => {
-    const t = loader.load(`${PBR_BASE}${part}/${name}.jpg`);
+    const t = loader.load(`${PBR_BASE}${part}/${name}.jpg`, (tex) => tex.userData.onLoad?.());
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.anisotropy = aniso;
@@ -129,8 +176,46 @@ function loadPbr(loader, part, aniso) {
   aoMap.channel = 1; // aoMap は uv1 を使う（mergeStatic で uv をコピーして用意する）
   return { map: load("color", true), normalMap: load("normal", false), roughnessMap: load("roughness", false), aoMap };
 }
-// ワールド座標で UV を張るときの 1 リピートの大きさ（m）
-const TILE_WALL = 1.6;
+// ワールド座標で UV を張るときの 1 リピートの大きさ（m）。壁紙 1 幅 90cm × 2 幅
+const TILE_WALL = 1.8;
+// 実写の壁カラーに、ごく控えめな縦縞（1 リピートに 36 本 ≒ 5cm）と 90cm ごとの壁紙の継ぎ目を合成する。
+// 継ぎ目は法線マップにも浅い溝として入れる。幅ごとにわずかに色味をずらす（ロット差）
+function wallpaperize(colorTex, normalTex) {
+  const onReady = (tex, draw) => {
+    const apply = () => {
+      const img = tex.image;
+      const cv = document.createElement("canvas");
+      cv.width = img.width; cv.height = img.height;
+      const g = cv.getContext("2d");
+      g.drawImage(img, 0, 0);
+      draw(g, cv.width, cv.height);
+      tex.image = cv;
+      tex.needsUpdate = true;
+    };
+    if (tex.image && tex.image.width) apply(); else tex.userData.onLoad = apply;
+  };
+  onReady(colorTex, (g, w, h) => {
+    const stripes = 36, sw = w / stripes;
+    for (let i = 0; i < stripes; i++) {
+      g.fillStyle = i % 2 ? "rgba(255,250,235,0.035)" : "rgba(90,75,40,0.03)";
+      g.fillRect(i * sw, 0, sw, h);
+      g.fillStyle = "rgba(80,64,30,0.05)";                 // 縞の境の細い線
+      g.fillRect(i * sw, 0, 1, h);
+    }
+    g.fillStyle = "rgba(255,248,230,0.025)"; g.fillRect(w / 2, 0, w / 2, h); // 2 幅目はわずかに明るい
+    for (const x of [0, w / 2]) {                             // 継ぎ目：細い影＋片側の明るい縁
+      g.fillStyle = "rgba(60,48,25,0.22)"; g.fillRect(x, 0, 2, h);
+      g.fillStyle = "rgba(60,48,25,0.08)"; g.fillRect(x + 2, 0, 3, h);
+      g.fillStyle = "rgba(255,252,240,0.12)"; g.fillRect(x - 2, 0, 2, h);
+    }
+  });
+  onReady(normalTex, (g, w, h) => {
+    for (const x of [0, w / 2]) {                             // 浅い溝（左右で法線を逆向きに傾ける）
+      g.fillStyle = "rgb(96,128,250)"; g.fillRect(x - 2, 0, 2, h);
+      g.fillStyle = "rgb(160,128,250)"; g.fillRect(x, 0, 2, h);
+    }
+  });
+}
 // 床・天井はセル 3.4m あたりの枚数（整数なのでセル境界で模様が揃う）。
 // 天井テクスチャは 6×6 枚のボードなので 1 枚/セル → ボード 1 枚 ≒ 57cm（実際のオフィス天井と同程度）
 const CELL_DIV_FLOOR = 3, CELL_DIV_CEIL = 1;
@@ -147,7 +232,7 @@ const blobShadowTex = () => {
 };
 
 // 擬似 AO 用の帯の幅（m）
-const AO_WALL_LO = 0.34, AO_WALL_HI = 0.28, AO_FLOOR = 0.42;
+const AO_WALL_LO = 0.34, AO_WALL_HI = 0.28, AO_FLOOR = 0.42, AO_CORNER = 0.42;
 
 export function createWorld({ container, cellSize, artUrl = "" }) {
   const CS = cellSize * PX;
@@ -168,11 +253,12 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   // 環境マップ（金属・ガラスの映り込み用。部屋全体のベースの明るさにもなる）
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.3;
+  scene.environmentIntensity = 0.22;
   pmrem.dispose();
 
-  // 間接光：天井側は蛍光灯の暖白、地面側はカーペットの照り返し（くすんだ黄土色）
-  const HEMI_SKY = 0xf1e7cc, HEMI_GROUND = 0x6e5a32, HEMI_LOBBY = 0.8;
+  // 間接光：天井側は蛍光灯の暖白、地面側はカーペットの照り返し（くすんだ黄土色）。
+  // 控えめにして、天井照明の直下と、壁の四隅・廊下の奥との明暗差（光溜まり）を出す
+  const HEMI_SKY = 0xf1e7cc, HEMI_GROUND = 0x8a7448, HEMI_LOBBY = 0.5;
   const hemi = new THREE.HemisphereLight(HEMI_SKY, HEMI_GROUND, HEMI_LOBBY);
   scene.add(hemi);
 
@@ -181,16 +267,18 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   scene.add(camera);
 
   // 懐中電灯（カメラに追従するスポットライト）
-  const flashlight = new THREE.SpotLight(0xfff3d6, 14, 16, 0.5, 0.55, 1.6);
+  // 照明の点いたロビーでは補助光。強すぎると壁が白飛びして Bloom まで拾うので控えめに
+  const flashlight = new THREE.SpotLight(0xfff3d6, 7, 16, 0.5, 0.55, 1.6);
   flashlight.position.set(0.15, -0.15, 0);
   flashlight.target.position.set(0, 0, -1);
   camera.add(flashlight, flashlight.target);
 
-  // 天井照明の実ライト・プール
+  // 天井照明の実ライト・プール。埋め込みの蛍光灯は下向きにしか光らないので、真下向きの広いスポットにする
+  // （天井を直接照らさない → 天井は間接光だけでやや暗く、床と壁の下側に光溜まりができる）
   const lightPool = [];
   for (let i = 0; i < MAX_LIGHTS; i++) {
-    const pl = new THREE.PointLight(BIOMES.lobby.light, 0, 9, 1.6);
-    scene.add(pl);
+    const pl = new THREE.SpotLight(BIOMES.lobby.light, 0, 9, 1.32, 0.75, 2);
+    scene.add(pl, pl.target);
     lightPool.push(pl);
   }
 
@@ -206,7 +294,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   const texLoader = new THREE.TextureLoader();
   let lobbyPbr = null;
   const pbrFor = () => lobbyPbr || (lobbyPbr = {
-    wall: loadPbr(texLoader, "wall", maxAniso),
+    wall: (() => { const t = loadPbr(texLoader, "wall", maxAniso); wallpaperize(t.map, t.normalMap); return t; })(),
     floor: loadPbr(texLoader, "floor", maxAniso),
     ceil: loadPbr(texLoader, "ceiling", maxAniso),
   });
@@ -224,8 +312,8 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         mat.userData.tile = tile;
         return mat;
       };
-      wall = std(b.wall, t.wall, TILE_WALL, { normalScale: new THREE.Vector2(0.8, 0.8) });
-      header = std(new THREE.Color(b.wall).multiplyScalar(0.82), t.wall, TILE_WALL);
+      wall = std(b.wall, t.wall, TILE_WALL, { normalScale: new THREE.Vector2(1.6, 1.6) });
+      header = wall; // 垂れ壁も壁と同じ質感（陰影は頂点カラーの擬似 AO で付ける）
       floor = std(b.floor, t.floor, null, { normalScale: new THREE.Vector2(1.2, 1.2) });
       ceil = std(b.ceil, t.ceil, null);
       floor.userData.cellUV = "floor";
@@ -244,8 +332,8 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     }
     const m = {
       floor, wall, ceil, header,
-      light: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: 1.6 }),
-      lightBad: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: 1.6 }),
+      light: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
+      lightBad: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
     };
     biomeMats.set(biome, m);
     return m;
@@ -256,10 +344,14 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   // 壁掛けの絵・窓：壁から少し浮かせ、さらに polygonOffset で手前に描いて Z-fighting を防ぐ
   const decalOpts = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
   const paintingMat = new THREE.MeshStandardMaterial({ map: portraitFallbackTex(), roughness: 0.8, ...decalOpts });
-  const ruinTex = ruinWindowTex();
+  // すりガラス：景色は emissiveMap（外の光）、表面はわずかに光沢があり環境マップ・照明を薄く映す
+  const frostTex = frostedWindowTex();
   const windowMat = new THREE.MeshStandardMaterial({
-    map: ruinTex, emissiveMap: ruinTex, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.3, ...decalOpts,
+    color: 0x2a2a2c, emissiveMap: frostTex, emissive: 0xffffff, emissiveIntensity: 0.75,
+    roughness: 0.34, metalness: 0, envMapIntensity: 1.6, ...decalOpts, // 低すぎると懐中電灯の映り込みが点で白飛びする
   });
+  // アルミサッシ（つや消しの陽極酸化アルミ）
+  const sashMat = new THREE.MeshStandardMaterial({ color: 0x9a9c9e, metalness: 0.85, roughness: 0.38 });
   if (artUrl) {
     // 読み込み完了後に map を差し替える（差し替え前もフォールバックの絵が出ているので無地にはならない）
     new THREE.TextureLoader().load(artUrl, (tex) => {
@@ -291,16 +383,28 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     return mesh;
   }
 
-  // 床際・天井際に頂点の段を入れた箱（擬似 AO の帯用）。底面 y=0。側面の v は高さに比例させて元の貼り方を保つ
+  // 床際・天井際に頂点の段を入れた箱（擬似 AO の帯用）。底面 y=0。側面の v は高さに比例させて元の貼り方を保つ。
+  // 長い辺（1m 超）は両端から AO_CORNER の位置にも段を入れ、部屋の隅を暗くできるようにする
   function bandBox(w, h, d) {
-    const geo = new THREE.BoxGeometry(w, h, d, 1, 3, 1);
+    const sx = w > 1 ? 3 : 1, sz = d > 1 ? 3 : 1;
+    const geo = new THREE.BoxGeometry(w, h, d, sx, 3, sz);
     const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
     const lo = Math.min(AO_WALL_LO, h * 0.3), hi = Math.min(AO_WALL_HI, h * 0.3);
+    // 3 分割の内側の段（±L/6）を端から c の位置へ寄せる。uv は 1/3・2/3 → c/L・1-c/L（左右対称なので向きによらない）
+    const edge = (v, L) => (Math.abs(Math.abs(v) - L / 6) < 1e-4 ? Math.sign(v) * (L / 2 - AO_CORNER) : v);
+    const edgeUV = (u, L) => (Math.abs(u - 1 / 3) < 1e-4 ? AO_CORNER / L : Math.abs(u - 2 / 3) < 1e-4 ? 1 - AO_CORNER / L : u);
     for (let i = 0; i < pos.count; i++) {
       const t = Math.round((pos.getY(i) / h + 0.5) * 3); // 0..3 の段
       const y = [0, lo, h - hi, h][t];
       pos.setY(i, y);
-      if (Math.abs(nor.getY(i)) < 0.5) uv.setY(i, y / h);
+      const side = Math.abs(nor.getY(i)) < 0.5;
+      if (sx === 3) pos.setX(i, edge(pos.getX(i), w));
+      if (sz === 3) pos.setZ(i, edge(pos.getZ(i), d));
+      if (side) {
+        uv.setY(i, y / h);
+        if (sx === 3 && Math.abs(nor.getZ(i)) > 0.5) uv.setX(i, edgeUV(uv.getX(i), w));
+        if (sz === 3 && Math.abs(nor.getX(i)) > 0.5) uv.setX(i, edgeUV(uv.getX(i), d));
+      }
     }
     return geo;
   }
@@ -325,6 +429,22 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   })();
   // 擬似 AO（頂点カラー）：壁は床際 0.6 → 帯の上で 1、天井際 0.8
   const aoWall = (x, y, z, h) => (y < 1e-3 ? 0.6 : y > h - 1e-3 ? 0.8 : 1);
+  // 部屋の隅（直交する壁がある端）は縦方向にも暗くする。壁の箱はセルの端まで伸びている（見える角は WALL_T 内側）
+  function aoWallCorner(c, h) {
+    const x0 = c.gx * CS, z0 = c.gz * CS, e = 1e-3;
+    return (x, y, z) => {
+      const nearN = z - z0 < WALL_T + e, nearS = z0 + CS - z < WALL_T + e;   // 南北の壁の上の頂点
+      const nearW = x - x0 < WALL_T + e, nearE = x0 + CS - x < WALL_T + e;
+      let k = aoWall(x, y, z, h);
+      const atEnd = (nearN || nearS)
+        ? (x - x0 < e && c.walls.W) || (x0 + CS - x < e && c.walls.E)
+        : (z - z0 < e && c.walls.N) || (z0 + CS - z < e && c.walls.S);
+      if ((nearN || nearS || nearW || nearE) && atEnd) k *= 0.55;
+      return k;
+    };
+  }
+  // 垂れ壁：天井際ほど暗く、底面はやや暗め（真下からの光しか当たらない）
+  const aoHeader = (wh) => (x, y) => (y > wh - 1e-3 ? 0.62 : 0.84);
   // 床・天井は壁のある辺に近い頂点ほど暗く
   function aoEdges(c, edgeDark) {
     const x0 = c.gx * CS, z0 = c.gz * CS;
@@ -346,6 +466,49 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     sh.position.set(x, 0.004, z);
     sh.userData.keepUV = true;
     group.add(sh);
+  }
+
+  // 垂れ壁：下の 2 辺を 1.5cm 面取りした断面を押し出す（角がパキッと浮かないように）。底面 y=0
+  function headerGeo(w, h, d) {
+    const alongX = w > d, t = alongX ? d : w, L = alongX ? w : d, ch = 0.015;
+    const sh = new THREE.Shape();
+    sh.moveTo(-t / 2 + ch, 0); sh.lineTo(t / 2 - ch, 0); sh.lineTo(t / 2, ch); sh.lineTo(t / 2, h);
+    sh.lineTo(-t / 2, h); sh.lineTo(-t / 2, ch); sh.closePath();
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: L, bevelEnabled: false, steps: 1 });
+    geo.translate(0, 0, -L / 2);
+    if (alongX) geo.rotateY(Math.PI / 2);
+    // 箱（インデックス付き）と一緒に結合できるようインデックス化する
+    const indexed = mergeVertices(geo);
+    geo.dispose();
+    return indexed;
+  }
+  // 窓：壁紙と同じ素材の額縁（6cm 張り出し）の内側に、壁面から 0.5〜3.5cm のアルミサッシと中桟、
+  // さらに奥（額縁の前面から 5cm）にすりガラス。f は壁面上の中心と向き
+  function addWindow(group, m, f, W, H, y) {
+    const cs = Math.cos(f.ry), sn = Math.sin(f.ry);
+    const put = (mat, w, h, d, along, out, yy, ao) => {
+      const b = addBox(group, mat, w, h, d, f.x + cs * along + sn * out, yy, f.z - sn * along + cs * out, f.ry);
+      if (ao) b.userData.ao = ao;
+      return b;
+    };
+    const CT = 0.07, CD = 0.06, trim = () => 0.93, reveal = () => 0.8;
+    put(m.wall, W + CT * 2, CT, CD, 0, CD / 2, y + H / 2 + CT / 2, trim);           // 上枠
+    put(m.wall, CT, H, CD, -(W / 2 + CT / 2), CD / 2, y, reveal);                   // 左右の枠（内側は陰る）
+    put(m.wall, CT, H, CD, W / 2 + CT / 2, CD / 2, y, reveal);
+    put(m.wall, W + CT * 2 + 0.06, 0.035, CD + 0.03, 0, (CD + 0.03) / 2, y - H / 2 - 0.0175, trim); // 窓台
+    const FW = 0.045, FD = 0.03, FO = 0.02;
+    put(sashMat, W, FW, FD, 0, FO, y + H / 2 - FW / 2);                              // サッシ（上下左右）
+    put(sashMat, W, FW, FD, 0, FO, y - H / 2 + FW / 2);
+    put(sashMat, FW, H, FD, -(W / 2 - FW / 2), FO, y);
+    put(sashMat, FW, H, FD, W / 2 - FW / 2, FO, y);
+    put(sashMat, 0.05, H - FW * 2, FD + 0.008, 0, FO + 0.002, y);                    // 中桟（引き違いの召し合わせ）
+    put(sashMat, 0.03, 0.06, 0.02, 0, FO + FD / 2 + 0.012, y - 0.05);                // クレセント錠
+    const gl = new THREE.Mesh(unitPlane, windowMat);
+    gl.scale.set(W - FW, H - FW, 1);
+    gl.position.set(f.x + sn * 0.012, y, f.z + cs * 0.012);
+    gl.rotation.y = f.ry;
+    gl.userData.keepUV = true;
+    group.add(gl);
   }
 
   // 壁の内側（セル中心側）の位置と、壁から部屋へ向く回転
@@ -397,8 +560,8 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       vendingAnchors.forEach(fillVendingAnchor);
     },
   );
-  // GLB の寸法（Blender 書き出し時）：幅 0.92 / 奥行 -0.385〜+0.42（正面 +Z）
-  const VENDING_BACK = 0.385, VENDING_FRONT = 0.42, VENDING_HALF_W = 0.46;
+  // GLB の寸法（Blender 書き出し時）：幅 0.92 / 奥行 -0.387〜+0.312（正面 +Z。展示窓は前面に埋め込み）
+  const VENDING_BACK = 0.387, VENDING_FRONT = 0.32, VENDING_HALF_W = 0.46;
 
   // ---- セル生成 ----
   const mounted = new Map();   // key → { group, lights: [{pos, color, bad}], solids: [box], anchors }
@@ -438,7 +601,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       group.add(ceil);
       if ((c.gx + c.gz) % 2 === 0) {
         addBox(group, c.lightBad ? m.lightBad : m.light, 1.15, 0.04, 0.48, cx, wh - 0.02, cz);
-        lights.push({ pos: new THREE.Vector3(cx, wh - 0.3, cz), color: BIOMES[c.biome]?.light ?? 0xfffbe0, bad: !!c.lightBad });
+        lights.push({ pos: new THREE.Vector3(cx, wh - 0.06, cz), color: BIOMES[c.biome]?.light ?? 0xfffbe0, bad: !!c.lightBad });
       }
     }
 
@@ -454,10 +617,11 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
 
     // 壁（セルの内側に厚み WALL_T で張る → 隣接セルの壁と重ならない）。床際・天井際に擬似 AO の帯
     const aoW = (x, y, z) => aoWall(x, y, z, wh);
-    if (c.walls.N) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + WALL_T / 2, aoW);
-    if (c.walls.S) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + CS - WALL_T / 2, aoW);
-    if (c.walls.W) addBand(group, m.wall, WALL_T, wh, CS, x0 + WALL_T / 2, cz, aoW);
-    if (c.walls.E) addBand(group, m.wall, WALL_T, wh, CS, x0 + CS - WALL_T / 2, cz, aoW);
+    const aoWC = aoWallCorner(c, wh);
+    if (c.walls.N) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + WALL_T / 2, aoWC);
+    if (c.walls.S) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + CS - WALL_T / 2, aoWC);
+    if (c.walls.W) addBand(group, m.wall, WALL_T, wh, CS, x0 + WALL_T / 2, cz, aoWC);
+    if (c.walls.E) addBand(group, m.wall, WALL_T, wh, CS, x0 + CS - WALL_T / 2, cz, aoWC);
     // 巾木（屋内のみ）
     if (!c.outdoor) {
       const bt = WALL_T + BASEBOARD_T, by = BASEBOARD_H / 2;
@@ -471,7 +635,10 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     // 部屋⇔廊下の境目の垂れ壁
     if (c.isDoorway && !c.outdoor) {
       const alongX = c.walls.W && c.walls.E;
-      addBox(group, m.header, alongX ? CS : 0.14, 0.74, alongX ? 0.14 : CS, cx, wh - 0.37, cz);
+      const hd = new THREE.Mesh(headerGeo(alongX ? CS : 0.14, 0.74, alongX ? 0.14 : CS), m.header);
+      hd.position.set(cx, wh - 0.74, cz);
+      hd.userData.ao = aoHeader(wh);
+      group.add(hd);
     }
 
     // ---- プロップ（自販機は GLB、それ以外は第1段階の仮ジオメトリ） ----
@@ -537,16 +704,17 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         addBox(group, w, 0.1, 2.2, 0.12, cx - 0.5, 1.1, cz);
         addBox(group, w, 0.1, 2.2, 0.12, cx + 0.5, 1.1, cz);
         addBox(group, w, 1.1, 0.1, 0.12, cx, 2.2, cz);
+      } else if (p === "window_ruin") {
+        const side = firstWall(c);
+        if (side) addWindow(group, m, wallFrame(c, side, WALL_T), 1.6, 1.1, 1.75);
       } else if (p === "floating_window") {
         addBox(group, propMat(0x1e293b, 0x93c5fd, 0.5), 1.2, 1.0, 0.06, cx, 2.0, cz);
       } else {
         // 壁掛け系：最初に見つかった壁に貼る
         const FACE_PROPS = {
-          window_ruin: { mat: windowMat, border: 0.07 },
           painting:    { mat: paintingMat, border: 0.08 },
         };
         const WALL_PROPS = {
-          window_ruin:  { w: 1.6, h: 1.1, y: 1.75, mat: propMat(0x1f2937) },   // 窓枠
           painting:     { w: 0.9, h: 1.1, y: 1.75, mat: propMat(0x5b3a1e) },   // 額縁
           house_porch:  { w: 1.2, h: 2.2, y: 1.1,  mat: propMat(0x7c4a24, 0xf59e0b, 0.25) },
           bookshelf:    { w: 2.6, h: 2.4, y: 1.2,  mat: propMat(0x4a2c17) },
@@ -756,15 +924,44 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     lightPool.forEach((pl, i) => {
       const L = activeLights[i];
       pl.visible = !!L;
-      if (L) { pl.position.copy(L.pos); pl.color.set(L.color); }
+      if (L) {
+        pl.position.copy(L.pos); pl.color.set(L.color);
+        pl.target.position.set(L.pos.x, L.pos.y - 3, L.pos.z);
+        pl.target.updateMatrixWorld();
+      }
     });
   }
+
+  // ---- ポストプロセス：RenderPass → UnrealBloomPass → OutputPass（トーンマッピング・sRGB 変換はここ） ----
+  // DPR 2 の画面では MSAA を省いて帯域を節約（画素が細かいのでジャギーは目立たない）
+  const sceneRT = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, samples: renderer.getPixelRatio() >= 1.5 ? 0 : 4,
+  });
+  const composer = new EffectComposer(renderer, sceneRT);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+  const bloomSetSize = bloomPass.setSize.bind(bloomPass);
+  bloomPass.setSize = (w, h) => bloomSetSize(Math.max(2, Math.round(w * BLOOM.scale)), Math.max(2, Math.round(h * BLOOM.scale)));
+  bloomPass.compositeMaterial.uniforms.bloomFactors.value = BLOOM_FACTORS;
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+  // draw call は 1 フレーム分を合算して見る（Composer は複数回 render するため自動リセットを止める）
+  renderer.info.autoReset = false;
+  let sceneInfo = { calls: 0, triangles: 0 };
+  const baseRenderPass = renderPass.render.bind(renderPass);
+  renderPass.render = (...a) => {
+    baseRenderPass(...a);
+    sceneInfo = { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
+  };
 
   // ---- リサイズ ----
   function resize() {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
@@ -776,10 +973,10 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
 
     // 不調な蛍光灯の明滅（共有マテリアルなので全セル同時）
     const flick = Math.sin(now * 0.013) > 0.6 || Math.random() < 0.04 ? 0.15 : 1;
-    for (const m of biomeMats.values()) m.lightBad.emissiveIntensity = 1.6 * flick;
+    for (const m of biomeMats.values()) m.lightBad.emissiveIntensity = PANEL_EMISSIVE * flick;
     lightPool.forEach((pl, i) => {
       const L = activeLights[i];
-      if (L) pl.intensity = 4.5 * (L.bad ? flick : 1);
+      if (L) pl.intensity = 11 * (L.bad ? flick : 1);
     });
 
     // 右クリック ズーム（縦画角を滑らかに切り替える）
@@ -787,7 +984,10 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     const fov = camera.fov + (target - camera.fov) * 0.2;
     if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
-    renderer.render(scene, camera);
+    renderer.info.reset();
+    // 屋外は背景を透明にして CSS の空を見せるため、Composer（不透明のバッファ）を通さず直接描く
+    if (scene.background) composer.render();
+    else { renderer.render(scene, camera); sceneInfo = { ...renderer.info.render }; }
     if (debugEl) updateDebug(now);
   }
 
@@ -802,11 +1002,11 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     debugFrames++;
     if (now - debugSince < 500) return;
     const fps = (debugFrames * 1000) / (now - debugSince);
-    const info = renderer.info.render;
-    debugEl.textContent = `FPS ${fps.toFixed(0)}  DPR ${renderer.getPixelRatio()}\ncalls ${info.calls}  tris ${info.triangles}\ncells ${mounted.size}  fog ${scene.fog.near}-${scene.fog.far}m`;
+    const post = renderer.info.render.calls - sceneInfo.calls;
+    debugEl.textContent = `FPS ${fps.toFixed(0)}  DPR ${renderer.getPixelRatio()}\ncalls ${sceneInfo.calls} (+post ${post})  tris ${sceneInfo.triangles}\ncells ${mounted.size}  fog ${scene.fog.near}-${scene.fog.far}m`;
     debugFrames = 0;
     debugSince = now;
   }
 
-  return { mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer } };
+  return { mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo } };
 }

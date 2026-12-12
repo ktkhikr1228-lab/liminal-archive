@@ -131,8 +131,10 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     </div>
   </aside>
 
-  <!-- 右上：モード切替・装備・報告書ボタン -->
-  <div class="quick-bar">
+  <!-- 右上：モード切替・装備・報告書ボタン（既定は「⚙ メニュー」1 つに折りたたむ） -->
+  <div class="quick-bar collapsed" id="quick-bar">
+    <button type="button" class="btn-chip btn-menu" id="btn-menu" aria-expanded="false" aria-controls="quick-items" title="メニュー（M）">⚙ メニュー</button>
+    <div class="quick-items" id="quick-items">
     <button type="button" class="btn-chip" id="btn-mode">👁 通常モード</button>
     <button type="button" class="btn-chip" id="btn-light">🔦 懐中電灯: ON (F)</button>
     <button type="button" class="btn-chip" id="btn-audio">🔇 音: OFF</button>
@@ -140,6 +142,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     <label class="btn-chip sens-chip" title="マウス感度（ブラウザに保存）">
       🖱 感度 <input type="range" id="sens-range" min="0.05" max="0.6" step="0.01" value="0.22"> <span id="sens-value">1.0x</span>
     </label>
+    </div>
   </div>
 
   <!-- 左下：スタミナバー＆操作ガイド -->
@@ -149,7 +152,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
       <div class="stamina-track"><div class="stamina-fill" id="stamina-fill"></div></div>
     </div>
     <div class="ctrl-hint">
-      クリック: マウス視点(ESC解除) / WASD: 移動 / Shift: 走る / F: 懐中電灯 / 右クリック: VHSズーム / E: 調べる
+      クリック: マウス視点(ESC解除) / WASD: 移動 / Shift: 走る / F: 懐中電灯 / 右クリック: VHSズーム / E: 調べる / M: メニュー
     </div>
   </div>
 
