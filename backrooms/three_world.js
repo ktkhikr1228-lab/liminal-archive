@@ -13,6 +13,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const PX = 0.01;           // app.js の px → m
 const EYE_H = 1.6;         // 目の高さ（CSS の floorY=160px）
@@ -20,6 +21,9 @@ const WALL_T = 0.12;       // 壁の厚み（各セルの内側に張る）
 const FOV_PX = 580;        // CSS の --fov（perspective）
 const FOV_ZOOM_PX = 960;   // 右クリック VHS ズーム時
 const MAX_LIGHTS = 6;      // 実ライトにする天井照明の数
+// 描画距離：app.js の VIEW_RADIUS（13×13 セル）の端は最短でも 6×3.4 ≒ 20.4m 先。
+// 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
+const FOG_NEAR = 6, FOG_FAR = 20, CAMERA_FAR = 26;
 const VENDING_URL = "assets/models/test_vending.glb";
 const GLB_VENDING_CELL = "-1,-1"; // maze.php が開始の部屋に必ず置く自販機セル
 
@@ -35,34 +39,54 @@ const BIOMES = {
 };
 
 // ---- 手続き生成テクスチャ（タイル目地・壁紙の縦縞） ----
-function canvasTexture(size, draw, repeatX, repeatY) {
+// 2 の累乗サイズ＋ミップマップ＋最大異方性フィルタで、斜めから見ても滲まないようにする
+function canvasTexture(w, h, draw, repeatX, repeatY, anisotropy) {
   const cv = document.createElement("canvas");
-  cv.width = cv.height = size;
-  draw(cv.getContext("2d"), size);
+  cv.width = w;
+  cv.height = h;
+  draw(cv.getContext("2d"), w, h);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = anisotropy;
   return tex;
 }
-const gridTex = (repeat) => canvasTexture(128, (g, s) => {
-  g.fillStyle = "#fff"; g.fillRect(0, 0, s, s);
-  g.fillStyle = "rgba(0,0,0,0.22)"; g.fillRect(0, 0, s, 4); g.fillRect(0, 0, 4, s);
-}, repeat, repeat);
-const stripeTex = () => canvasTexture(128, (g, s) => {
-  const grad = g.createLinearGradient(0, 0, 0, s);
-  grad.addColorStop(0, "#fff"); grad.addColorStop(0.85, "#e6e6e6"); grad.addColorStop(1, "#555");
-  g.fillStyle = grad; g.fillRect(0, 0, s, s);
-  g.fillStyle = "rgba(0,0,0,0.10)"; g.fillRect(0, 0, s / 2, s);
-}, 10, 1);
+// うっすらした粒状ノイズ（カーペット・天井ボードの質感）
+function speckle(g, w, h, alpha, count) {
+  for (let i = 0; i < count; i++) {
+    g.fillStyle = Math.random() < 0.5 ? `rgba(0,0,0,${alpha})` : `rgba(255,255,255,${alpha})`;
+    g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+  }
+}
+// 1 リピート = タイル 1 枚。目地は 2 本（上・左）だけ描き、つなぎ目で太さが揃うようにする
+const gridTex = (repeat, line, aniso) => canvasTexture(512, 512, (g, w, h) => {
+  g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
+  speckle(g, w, h, 0.05, 6000);
+  g.fillStyle = "rgba(0,0,0,0.24)"; g.fillRect(0, 0, w, line); g.fillRect(0, 0, line, h);
+  g.fillStyle = "rgba(255,255,255,0.10)"; g.fillRect(0, line, w, 2); g.fillRect(line, 0, 2, h);
+}, repeat, repeat, aniso);
+// 壁紙：横 1 リピート = 縦縞 1 周期、縦は壁 1 枚ぶん（縦長キャンバスで高さ方向も鮮明に）
+const stripeTex = (aniso) => canvasTexture(256, 1024, (g, w, h) => {
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "#fff"); grad.addColorStop(0.86, "#e6e6e6"); grad.addColorStop(0.93, "#9a9a9a"); grad.addColorStop(1, "#555");
+  g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  g.fillStyle = "rgba(0,0,0,0.10)"; g.fillRect(0, 0, w / 2, h);
+  g.fillStyle = "rgba(0,0,0,0.12)"; g.fillRect(w / 2 - 3, 0, 3, h);   // 縞の境目に細い影
+  g.fillStyle = "rgba(255,255,255,0.10)"; g.fillRect(w / 2, 0, 3, h);
+  speckle(g, w, h * 0.86, 0.03, 2500);
+  g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, h - 40, w, 6);         // 巾木の上端
+}, 10, 1, aniso);
 
 export function createWorld({ container, cellSize }) {
   const CS = cellSize * PX;
 
   // ---- renderer / scene / camera ----
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
@@ -70,7 +94,7 @@ export function createWorld({ container, cellSize }) {
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(BIOMES.lobby.fog, 3, 15);
+  scene.fog = new THREE.Fog(BIOMES.lobby.fog, FOG_NEAR, FOG_FAR);
   scene.background = new THREE.Color(BIOMES.lobby.fog);
 
   // 環境マップ（金属・ガラスの映り込み用。部屋全体のベースの明るさにもなる）
@@ -82,7 +106,7 @@ export function createWorld({ container, cellSize }) {
   const hemi = new THREE.HemisphereLight(0xfff4c8, 0x3a3216, 0.6);
   scene.add(hemi);
 
-  const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 60);
+  const camera = new THREE.PerspectiveCamera(75, 1, 0.05, CAMERA_FAR);
   camera.rotation.order = "YXZ";
   scene.add(camera);
 
@@ -103,9 +127,10 @@ export function createWorld({ container, cellSize }) {
   // ---- 共有ジオメトリ・マテリアル ----
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const unitPlane = new THREE.PlaneGeometry(1, 1);
-  const floorMap = gridTex(7);
-  const ceilMap = gridTex(5);
-  const wallMap = stripeTex();
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  const floorMap = gridTex(7, 10, maxAniso);   // 0.49m 角のカーペットタイル
+  const ceilMap = gridTex(5, 14, maxAniso);    // 0.68m 角の天井ボード
+  const wallMap = stripeTex(maxAniso);
 
   const biomeMats = new Map();
   function matsFor(biome) {
@@ -317,7 +342,38 @@ export function createWorld({ container, cellSize }) {
       }
     }
 
-    return { group, lights, solids, anchors };
+    const merged = mergeStatic(group);
+    return { group, lights, solids, anchors, merged };
+  }
+
+  // セル内の静的メッシュ（床・壁・天井・仮プロップ）をマテリアルごとに 1 つへ結合する。
+  // 描画半径を広げても draw call が「セル数 × マテリアル数」程度に収まる。自販機アンカー（Group）は対象外
+  function mergeStatic(group) {
+    const buckets = new Map();
+    for (const child of [...group.children]) {
+      if (!child.isMesh) continue;
+      child.updateMatrix();
+      const geo = child.geometry.clone().applyMatrix4(child.matrix);
+      if (!buckets.has(child.material)) buckets.set(child.material, { geos: [], meshes: [] });
+      const b = buckets.get(child.material);
+      b.geos.push(geo);
+      b.meshes.push(child);
+    }
+    const created = [];
+    for (const [material, b] of buckets) {
+      const geo = b.geos.length === 1 ? b.geos[0] : mergeGeometries(b.geos, false);
+      if (!geo) { b.geos.forEach((g) => g.dispose()); continue; } // 属性が揃わないときは元のまま
+      if (geo !== b.geos[0]) b.geos.forEach((g) => g.dispose());
+      for (const m of b.meshes) {
+        group.remove(m);
+        if (m.geometry !== unitBox && m.geometry !== unitPlane) m.geometry.dispose(); // セル専用の円錐・トーラス
+      }
+      const mesh = new THREE.Mesh(geo, material);
+      if (material.transparent) mesh.renderOrder = 1;
+      group.add(mesh);
+      created.push(geo);
+    }
+    return created;
   }
 
   function mountCell(c) {
@@ -335,6 +391,7 @@ export function createWorld({ container, cellSize }) {
     const built = mounted.get(key);
     if (!built) return;
     scene.remove(built.group);
+    built.merged.forEach((g) => g.dispose());
     for (const a of built.anchors) vendingAnchors.delete(a);
     mounted.delete(key);
     solidsByCell.delete(key);
@@ -378,7 +435,7 @@ export function createWorld({ container, cellSize }) {
     scene.fog.color.set(b.fog);
     // 屋外は背景を透明にして、CSS の空（.sky-backdrop）を透かす
     scene.background = b.outdoor ? null : new THREE.Color(b.fog);
-    scene.fog.far = b.outdoor ? 22 : 15;
+    scene.fog.near = b.outdoor ? FOG_NEAR + 2 : FOG_NEAR;
     hemi.intensity = currentBiome === "dreamcore" ? 1.6 : b.outdoor ? 0.25 : 0.6;
   }
 
@@ -454,6 +511,24 @@ export function createWorld({ container, cellSize }) {
     if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
     renderer.render(scene, camera);
+    if (debugEl) updateDebug(now);
+  }
+
+  // ?debug=1 で FPS・draw call・三角形数・表示セル数を右下に出す（実機での描画距離の調整用）
+  const debugEl = new URLSearchParams(location.search).has("debug") ? document.createElement("div") : null;
+  let debugFrames = 0, debugSince = performance.now();
+  if (debugEl) {
+    debugEl.style.cssText = "position:fixed;right:8px;bottom:64px;z-index:30;padding:4px 8px;font:12px monospace;color:#0f0;background:rgba(0,0,0,.7);pointer-events:none;white-space:pre";
+    document.body.appendChild(debugEl);
+  }
+  function updateDebug(now) {
+    debugFrames++;
+    if (now - debugSince < 500) return;
+    const fps = (debugFrames * 1000) / (now - debugSince);
+    const info = renderer.info.render;
+    debugEl.textContent = `FPS ${fps.toFixed(0)}  DPR ${renderer.getPixelRatio()}\ncalls ${info.calls}  tris ${info.triangles}\ncells ${mounted.size}  fog ${scene.fog.near}-${scene.fog.far}m`;
+    debugFrames = 0;
+    debugSince = now;
   }
 
   return { mountCell, unmountCell, blocked, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer } };

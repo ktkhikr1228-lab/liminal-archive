@@ -12,11 +12,12 @@ function h(string $s): string
 $ctx  = load_world_context();
 $seed = (int)($_GET['seed'] ?? mt_rand(10000, 999999));
 $isRealDay = !empty($ctx['weather']['isDay']);
-$initialCells = generate_world_window($seed, 0, 0, 4, $isRealDay);
+$initialCells = generate_world_window($seed, 0, 0, VIEW_RADIUS_CELLS, $isRealDay);
 
 $bootData = [
     'seed'      => $seed,
     'cellSize'  => WORLD_CELL_SIZE,
+    'viewRadius' => VIEW_RADIUS_CELLS,
     'isRealDay' => $isRealDay,
     'cells'     => $initialCells,
     'ctx'       => $ctx,

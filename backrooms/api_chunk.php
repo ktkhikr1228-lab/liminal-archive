@@ -9,7 +9,7 @@ header('Cache-Control: no-store');
 $seed      = (int)($_GET['seed'] ?? 20261211);
 $cx        = (int)($_GET['cx'] ?? 0);
 $cz        = (int)($_GET['cz'] ?? 0);
-$radius    = max(2, min(5, (int)($_GET['radius'] ?? 4)));
+$radius    = max(2, min(VIEW_RADIUS_CELLS, (int)($_GET['radius'] ?? VIEW_RADIUS_CELLS)));
 $isRealDay = ((int)($_GET['day'] ?? 1)) === 1;
 
 $cells = generate_world_window($seed, $cx, $cz, $radius, $isRealDay);

@@ -22,6 +22,13 @@ import { createWorld } from "./three_world.js";
 
   // セルキャッシュ（key = "gx,gz"）
   const cellMap = new Map();
+  // 描画半径（セル数）。13×13。index.php の初期ウィンドウ・api_chunk.php の上限と揃える
+  const VIEW_RADIUS = 6;
+  // 取得済みの座標（通行不可で null のセルも含む）。未取得の判定に使う
+  const fetchedArea = new Set();
+  function markFetched(cx, cz, r) {
+    for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) fetchedArea.add(`${cx + dx},${cz + dz}`);
+  }
   const mountedCells = new Set();
   let lastChunkKey = "";
   let fetchingChunk = false;
@@ -59,6 +66,10 @@ import { createWorld } from "./three_world.js";
     chasing: false,
     cooldownUntil: 0,
   };
+  // 捕獲後の無敵時間と、敵を再配置する距離（セル数）
+  const CAUGHT_INVINCIBLE_MS = 9000;
+  const RESPAWN_MIN_CELLS = 10;
+  const RESPAWN_MAX_CELLS = 12;
 
   // 1. スーパー地下 3D オープニング
   const opStage = document.getElementById("opening-stage");
@@ -101,10 +112,10 @@ import { createWorld } from "./three_world.js";
     }
   }
 
-  // 9×9 視界カリング（カメラ周囲のみ DOM 展開）
+  // 13×13 視界カリング（カメラ周囲のみ Three.js に展開）
   function updateVisibleChunks(cx, cz) {
     const needed = new Set();
-    const radius = 4;
+    const radius = VIEW_RADIUS;
     for (let dz = -radius; dz <= radius; dz++) {
       for (let dx = -radius; dx <= radius; dx++) {
         const key = `${cx + dx},${cz + dz}`;
@@ -131,11 +142,12 @@ import { createWorld } from "./three_world.js";
     lastChunkKey = key;
     updateVisibleChunks(cx, cz);
 
-    // 未取得セルがあれば PHP サーバーから 9×9 チャンク取得
+    // 未取得の座標があれば PHP サーバーから 13×13 チャンク取得
+    // （通行不可のセルは API が返さないので cellMap ではなく fetchedArea で判定する）
     let missing = false;
-    for (let dz = -4; dz <= 4 && !missing; dz++) {
-      for (let dx = -4; dx <= 4; dx++) {
-        if (!cellMap.has(`${cx + dx},${cz + dz}`)) {
+    for (let dz = -VIEW_RADIUS; dz <= VIEW_RADIUS && !missing; dz++) {
+      for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+        if (!fetchedArea.has(`${cx + dx},${cz + dz}`)) {
           missing = true;
           break;
         }
@@ -145,10 +157,11 @@ import { createWorld } from "./three_world.js";
 
     fetchingChunk = true;
     try {
-      const res = await fetch(`api_chunk.php?seed=${SEED}&cx=${cx}&cz=${cz}&radius=4&day=${IS_REAL_DAY}`);
+      const res = await fetch(`api_chunk.php?seed=${SEED}&cx=${cx}&cz=${cz}&radius=${VIEW_RADIUS}&day=${IS_REAL_DAY}`);
       const data = await res.json();
       if (data && data.ok) {
         registerCells(data.cells);
+        markFetched(cx, cz, VIEW_RADIUS);
         updateVisibleChunks(cx, cz);
       }
     } catch (e) {
@@ -160,6 +173,7 @@ import { createWorld } from "./three_world.js";
 
   // 初期チャンク登録
   registerCells(boot.cells);
+  markFetched(0, 0, boot.viewRadius || 4);
   updateVisibleChunks(0, 0);
 
   // 3. 当たり判定（壁の厚み＋角すり抜け防止）
@@ -264,6 +278,14 @@ import { createWorld } from "./three_world.js";
   function updateEntity(dt) {
     if (!entity.active || inOpening || modalOpen) return;
 
+    // 捕獲直後の無敵時間：敵は遠くで止まり、追跡も捕獲もしない
+    if (performance.now() < entity.cooldownUntil) {
+      entity.chasing = false;
+      world.setEntity(true, entity.x, entity.z);
+      if (dangerPulse) dangerPulse.style.opacity = "0";
+      return;
+    }
+
     const dx = camX - entity.x;
     const dz = camZ - entity.z;
     const dist = Math.hypot(dx, dz);
@@ -287,8 +309,8 @@ import { createWorld } from "./three_world.js";
       dangerPulse.style.opacity = intensity.toFixed(2);
     }
 
-    // 捕獲判定
-    if (dist < 95 && performance.now() > entity.cooldownUntil) {
+    // 捕獲判定（無敵時間中はここまで来ない）
+    if (dist < 95) {
       triggerCaught();
     }
   }
@@ -323,9 +345,15 @@ import { createWorld } from "./three_world.js";
   document.getElementById("btn-respawn")?.addEventListener("click", () => {
     document.getElementById("caught-modal")?.classList.add("hidden");
     modalOpen = false;
-    entity.cooldownUntil = performance.now() + 5000;
-    entity.x = camX + CELL_SIZE * 3;
-    entity.z = camZ + CELL_SIZE * 3;
+    // 無敵時間はモーダルを閉じた時点から数える
+    entity.cooldownUntil = performance.now() + CAUGHT_INVINCIBLE_MS;
+    // ランダムな方向へ 10〜12 セル離して再配置（霧の外なので見えない）
+    const angle = Math.random() * Math.PI * 2;
+    const cells = RESPAWN_MIN_CELLS + Math.random() * (RESPAWN_MAX_CELLS - RESPAWN_MIN_CELLS);
+    entity.x = camX + Math.cos(angle) * cells * CELL_SIZE;
+    entity.z = camZ + Math.sin(angle) * cells * CELL_SIZE;
+    entity.chasing = false;
+    if (dangerPulse) dangerPulse.style.opacity = "0";
   });
 
   // 6. インタラクト実行（アーケード筐体・自販機・図書館の本・調査報告書）
