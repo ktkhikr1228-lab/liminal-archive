@@ -1,0 +1,655 @@
+:root {
+  --ink: #ece6cc;
+  --muted: #ada582;
+  --accent: #e0c568;
+  --panel-bg: rgba(12, 13, 10, 0.8);
+  --border: rgba(224, 197, 104, 0.35);
+
+  --cam-x: 0px;
+  --cam-z: 0px;
+  --cam-yaw: 0deg;
+  --cam-pitch: 0deg;
+  --cam-bob: 0px;
+  --fov: 580px;
+  --depth-dark: 0;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: #0a0b08;
+  color: var(--ink);
+  font-family: "Consolas", "Courier New", "Yu Gothic UI", monospace;
+}
+
+.hidden { display: none !important; }
+
+/* ====== 0. スーパー地下 3D オープニング ====== */
+.opening-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #08090a;
+  perspective: 600px;
+  overflow: hidden;
+  transition: opacity 0.6s ease;
+}
+.opening-stage.fade-out { opacity: 0; pointer-events: none; }
+
+.opening-world {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  transform: translateZ(260px);
+  transition: transform 1.4s cubic-bezier(0.35, 0, 0.25, 1);
+}
+.opening-world.stepping-in {
+  transform: translateZ(690px);
+}
+
+.op-plane { position: absolute; transform-style: preserve-3d; }
+.op-floor {
+  width: 520px; height: 900px; margin: -450px 0 0 -260px;
+  transform: translateY(150px) rotateX(90deg);
+  background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 2px, transparent 2px 60px), #2c3035;
+}
+.op-ceiling {
+  width: 520px; height: 900px; margin: -450px 0 0 -260px;
+  transform: translateY(-150px) rotateX(-90deg);
+  background: #1d2024; display: flex; align-items: center; justify-content: center;
+}
+.op-tube { width: 180px; height: 18px; background: #e2f1ff; box-shadow: 0 0 40px 10px rgba(200,230,255,.55); }
+.op-wall-l, .op-wall-r {
+  width: 900px; height: 300px; margin: -150px 0 0 -450px;
+  background: linear-gradient(180deg, #3a3f46 0%, #272b30 85%, #16181b 100%);
+}
+.op-wall-l { transform: translateX(-260px) rotateY(90deg); }
+.op-wall-r { transform: translateX(260px) rotateY(-90deg); }
+.op-box {
+  width: 80px; height: 70px; margin: -35px 0 0 -40px;
+  background: #7c5c38; border: 2px solid #4e381f;
+}
+.op-box.b1 { transform: translate3d(-170px, 115px, -180px) rotateY(15deg); }
+.op-box.b2 { transform: translate3d(175px, 115px, -240px) rotateY(-20deg); }
+
+.op-back-glow {
+  width: 240px; height: 290px; margin: -145px 0 0 -120px;
+  transform: translateZ(-465px);
+  background: radial-gradient(circle, #fff3b0 0%, #c8b658 55%, #5b5224 100%);
+  box-shadow: 0 0 90px rgba(240, 215, 110, 0.75);
+}
+.op-door-frame {
+  width: 170px; height: 250px; margin: -125px 0 0 -85px;
+  transform: translate3d(0, 25px, -450px);
+  border: 10px solid #1e2228;
+  transform-style: preserve-3d;
+}
+.op-door {
+  width: 100%; height: 100%;
+  background: linear-gradient(180deg, #4b5563 0%, #374151 60%, #1f2937 100%);
+  border: 2px solid #6b7280;
+  transform-origin: left center;
+  transition: transform 0.9s ease;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  position: relative;
+}
+.op-door.open { transform: rotateY(-100deg); }
+.op-door.slam { transition: transform 0.16s ease-in; transform: rotateY(0deg); }
+.op-sign {
+  background: #b91c1c; color: #fff; font-weight: 800; font-size: 0.72rem;
+  padding: 5px 8px; text-align: center; border: 1px solid #fecaca;
+}
+.op-knob {
+  position: absolute; right: 14px; top: 52%; width: 12px; height: 28px;
+  background: #d1d5db; border-radius: 3px;
+}
+
+.opening-ui {
+  position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+  width: min(640px, 92vw);
+  background: rgba(10, 12, 15, 0.88);
+  border: 1px solid var(--border);
+  padding: 18px 22px; text-align: center;
+}
+.op-loc { font-size: 0.72rem; color: var(--accent); letter-spacing: 0.12em; margin-bottom: 6px; }
+.op-caption { margin: 0 0 14px; font-size: 0.92rem; line-height: 1.6; }
+.op-btns { display: flex; justify-content: center; gap: 10px; }
+
+/* ====== 屋外用の空背景 ====== */
+.sky-backdrop {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: #0d0e0a; transition: background 0.8s ease;
+}
+body[data-biome="parking"] .sky-backdrop {
+  background: linear-gradient(180deg, #060913 0%, #111827 52%, #1f2937 100%);
+}
+body[data-biome="dreamcore"] .sky-backdrop {
+  background: linear-gradient(180deg, #38bdf8 0%, #93c5fd 48%, #e0f2fe 78%, #fde68a 100%);
+}
+body[data-biome="dreamcore"][data-sky="rain"] .sky-backdrop,
+body[data-biome="dreamcore"][data-sky="storm"] .sky-backdrop {
+  background: linear-gradient(180deg, #f472b6 0%, #fb923c 48%, #fde68a 90%);
+}
+.sky-moon {
+  position: absolute; top: 14%; right: 20%; font-size: 3.4rem;
+  opacity: 0; filter: drop-shadow(0 0 24px rgba(255,250,200,.75));
+  transition: opacity 0.8s ease;
+}
+body[data-biome="parking"] .sky-moon { opacity: 0.85; }
+
+/* ====== CSS 3D ビューポート ====== */
+.viewport {
+  position: fixed; inset: 0; z-index: 1;
+  perspective: var(--fov);
+  perspective-origin: 50% 50%;
+  overflow: hidden; cursor: crosshair;
+  transition: perspective 0.18s ease, filter 0.3s ease;
+}
+body.is-zooming .viewport { --fov: 960px; }
+
+.world {
+  position: absolute; left: 50%; top: 50%; width: 0; height: 0;
+  transform-style: preserve-3d;
+  transform:
+    translateZ(var(--fov))
+    rotateX(var(--cam-pitch))
+    rotateY(var(--cam-yaw))
+    translate3d(calc(var(--cam-x) * -1), var(--cam-bob), calc(var(--cam-z) * -1));
+}
+
+#chunk-root {
+  position: absolute;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+}
+
+.plane {
+  position: absolute;
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+}
+
+/* ====== 各セル床・天井・厚みのある壁 ====== */
+.c-floor {
+  width: 342px; height: 342px; margin: -171px 0 0 -171px;
+  background: repeating-linear-gradient(90deg, rgba(0,0,0,.14) 0 2px, transparent 2px 48px),
+              repeating-linear-gradient(0deg, rgba(0,0,0,.14) 0 2px, transparent 2px 48px), #4a4326;
+}
+.c-ceil {
+  width: 342px; height: 342px; margin: -171px 0 0 -171px;
+  background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 2px, transparent 2px 70px), #3e3820;
+  display: flex; align-items: center; justify-content: center;
+}
+.c-light {
+  width: 115px; height: 48px;
+  background: #fffbe0;
+  box-shadow: 0 0 38px 10px rgba(255, 248, 190, 0.65);
+}
+.c-light.bad { animation: flicker 2.4s infinite; }
+
+/* 厚みのある壁（前面・裏面・端面で立体感を出す） */
+.c-wall {
+  width: 344px; margin-left: -172px;
+  background:
+    repeating-linear-gradient(90deg, rgba(105,94,44,.32) 0 16px, rgba(182,166,86,.14) 16px 32px),
+    linear-gradient(180deg, #867b41 0%, #a59855 45%, #6e6433 90%, #2a2512 100%);
+  box-shadow: inset 0 0 42px rgba(0,0,0,.55);
+  border-left: 8px solid rgba(30, 26, 12, 0.55);
+  border-right: 8px solid rgba(30, 26, 12, 0.55);
+}
+
+/* 部屋⇔廊下の境目の垂れ壁（アーチ） */
+.c-header {
+  width: 340px; height: 74px; margin: -37px 0 0 -170px;
+  background: linear-gradient(180deg, #5d552c, #3b3519);
+  border-bottom: 5px solid #221e0e;
+}
+.cell-poolrooms .c-header {
+  height: 110px; margin-top: -55px;
+  background: radial-gradient(circle at 50% 100%, transparent 48%, #d8f3f8 50%, #99e2ec 100%);
+  border-bottom: none;
+}
+
+/* ====== 7 バイオームの質感差別化 ====== */
+.cell-poolrooms .c-floor {
+  background: repeating-linear-gradient(90deg, rgba(255,255,255,.22) 0 2px, transparent 2px 28px),
+              repeating-linear-gradient(0deg, rgba(255,255,255,.22) 0 2px, transparent 2px 28px), #0284c7;
+}
+.cell-poolrooms .c-wall {
+  background: repeating-linear-gradient(90deg, rgba(14,116,144,.22) 0 2px, transparent 2px 24px),
+              repeating-linear-gradient(0deg, rgba(14,116,144,.22) 0 2px, transparent 2px 24px),
+              linear-gradient(180deg, #ecfeff 0%, #bae6fd 58%, #38bdf8 98%);
+}
+.cell-poolrooms .c-light { background: #ecfeff; box-shadow: 0 0 48px 14px rgba(103,232,249,.75); }
+
+/* プール実水面（2層スクロール＋Poly Haven テクスチャ対応） */
+.c-water {
+  width: 344px; height: 344px; margin: -172px 0 0 -172px;
+  background-color: rgba(34, 211, 238, 0.34);
+  background-image:
+    var(--water-tex, radial-gradient(circle at 30% 30%, rgba(255,255,255,.26), transparent 55%)),
+    repeating-linear-gradient(45deg, rgba(255,255,255,.14) 0 10px, transparent 10px 28px);
+  background-size: 180px 180px;
+  box-shadow: inset 0 0 28px rgba(8, 145, 178, 0.45);
+  animation: waterFlow 8s linear infinite;
+}
+
+.cell-suburbia .c-floor { background: #3f3b33; }
+.cell-suburbia .c-wall  { background: linear-gradient(180deg, #d6cfc2 0%, #bfb5a2 65%, #7d7465 100%); }
+.cell-suburbia .c-ceil  { background: #2d2924; }
+
+.cell-mall .c-floor {
+  background: repeating-linear-gradient(45deg, rgba(255,255,255,.08) 0 24px, transparent 24px 48px), #2d2133;
+}
+.cell-mall .c-wall {
+  background: repeating-linear-gradient(90deg, rgba(244,114,182,.18) 0 4px, transparent 4px 64px),
+              linear-gradient(180deg, #3c2742 0%, #56375e 50%, #241629 100%);
+}
+.cell-mall .c-light { background: #fbcfe8; box-shadow: 0 0 46px 12px rgba(244,114,182,.7); }
+
+.cell-library .c-floor { background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 3px, transparent 3px 34px), #3b2618; }
+.cell-library .c-wall  { background: linear-gradient(180deg, #4a2e1b 0%, #633d24 55%, #2b190d 100%); }
+.cell-library .c-light { background: #fef08a; box-shadow: 0 0 42px 10px rgba(250,204,21,.6); }
+
+.cell-parking .c-floor {
+  background:
+    linear-gradient(90deg, transparent 48%, rgba(255,255,255,.45) 48% 52%, transparent 52%),
+    #1c2026;
+}
+.cell-parking .c-wall {
+  background: linear-gradient(180deg, #4b5563 0%, #374151 70%, #1f2937 100%);
+}
+
+.cell-dreamcore .c-floor {
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.06) 0 2px, transparent 2px 18px), #4d7c3f;
+}
+.cell-dreamcore .c-wall {
+  background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 70%, #94a3b8 100%);
+}
+
+/* ====== エリア固有 3D オブジェクト ====== */
+/* 4面四角柱 */
+.prop-pillar-f {
+  width: 68px; margin-left: -34px;
+  background: linear-gradient(180deg, #6b6132, #8c8044, #322d16);
+  box-shadow: inset 0 0 18px rgba(0,0,0,.55);
+}
+
+/* 窓（向かいの廃墟＋現実天気＋隙間の怪物シルエット！） */
+.prop-window {
+  width: 170px; height: 150px; margin: -75px 0 0 -85px;
+  border: 10px solid #2b2819;
+  background: linear-gradient(180deg, #1e293b 0%, #334155 42%, #090d16 100%);
+  overflow: hidden;
+  box-shadow: inset 0 0 30px rgba(0,0,0,.85);
+}
+.win-ruin {
+  position: absolute; bottom: 0; left: 8px; right: 8px; height: 64%;
+  background: repeating-linear-gradient(90deg, #0f172a 0 18px, #1e293b 18px 26px);
+  border-top: 3px solid #334155;
+}
+.win-monster {
+  position: absolute; bottom: 0; left: 50%; width: 28px; height: 82px;
+  margin-left: -14px; background: #020305; border-radius: 12px 12px 0 0;
+  box-shadow: 0 0 14px rgba(0,0,0,.95);
+}
+.win-monster::after {
+  content: ""; position: absolute; top: 14px; left: 10px; width: 6px; height: 6px;
+  border-radius: 50%; background: #fef08a; box-shadow: 0 0 10px #fef08a;
+  animation: eyeBlink 4.2s infinite;
+}
+
+/* 額縁絵画（Met Museum API） */
+.prop-painting {
+  width: 118px; height: 92px; margin: -46px 0 0 -59px;
+  border: 7px solid #5c3d1e;
+  background: var(--art-tex, linear-gradient(135deg, #334155, #1e293b)) center/cover;
+  transform-origin: center;
+  box-shadow: 0 10px 22px rgba(0,0,0,.6);
+}
+
+/* 光る自動販売機 */
+.prop-vending {
+  width: 96px; height: 195px; margin: -97px 0 0 -48px;
+  background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 58%, #334155 100%);
+  border: 4px solid #1e293b;
+  box-shadow: 0 0 32px rgba(226, 232, 240, 0.5);
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: 12px 6px; color: #b91c1c; font-weight: 900; font-size: 0.65rem;
+}
+.vend-slot { width: 72%; height: 28px; background: #090b10; border: 2px solid #475569; }
+
+/* アーケード筐体（ゲームの台） */
+.prop-arcade {
+  width: 108px; height: 195px; margin: -97px 0 0 -54px;
+  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
+  border: 4px solid #22d3ee;
+  box-shadow: 0 0 38px rgba(34, 211, 238, 0.7);
+  display: flex; flex-direction: column; align-items: center; padding: 10px 6px;
+  color: #ecfeff; text-align: center;
+}
+.arc-screen {
+  width: 88%; height: 74px; background: radial-gradient(circle, #0891b2, #082f49);
+  border: 3px solid #67e8f9; display: flex; align-items: center; justify-content: center;
+  font-size: 0.6rem; font-weight: 800; margin-bottom: 8px;
+}
+
+/* 民家の玄関＋温かいポーチ灯（Indoor Suburbia） */
+.prop-porch {
+  width: 120px; height: 220px; margin: -110px 0 0 -60px;
+  background: linear-gradient(180deg, #5c3a21, #3e2514);
+  border: 6px solid #ede9df;
+  box-shadow: 0 -24px 42px rgba(251, 146, 60, 0.55);
+  display: flex; align-items: flex-start; justify-content: center; padding-top: 10px;
+}
+.porch-lamp {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #fed7aa; box-shadow: 0 0 28px 10px rgba(251, 146, 60, 0.8);
+}
+
+/* 図書館の木製本棚 */
+.prop-bookshelf {
+  width: 170px; height: 240px; margin: -120px 0 0 -85px;
+  background:
+    repeating-linear-gradient(0deg, #3b2212 0 8px, transparent 8px 46px),
+    repeating-linear-gradient(90deg, #7f1d1d 0 12px, #1e3a8a 12px 22px, #14532d 22px 34px, #78350f 34px 48px);
+  border: 8px solid #2b180c;
+  box-shadow: inset 0 0 24px rgba(0,0,0,.6);
+}
+
+/* モールのシャッター・ネオン */
+.prop-shutter {
+  width: 220px; height: 220px; margin: -110px 0 0 -110px;
+  background: repeating-linear-gradient(0deg, #475569 0 12px, #334155 12px 15px);
+  border: 5px solid #1e293b;
+  display: flex; align-items: center; justify-content: center;
+  color: #f472b6; font-weight: 900; font-size: 1rem;
+  text-shadow: 0 0 14px #f472b6;
+}
+
+/* プール小物・駐車場小物・ドリームコア小物 */
+.prop-float {
+  width: 84px; height: 84px; margin: -42px 0 0 -42px;
+  border-radius: 50%; border: 20px solid #fb7185;
+  box-shadow: 0 0 16px rgba(251,113,133,.5);
+}
+.prop-ladder {
+  width: 54px; height: 150px; margin: -75px 0 0 -27px;
+  border-left: 6px solid #e2e8f0; border-right: 6px solid #e2e8f0;
+  background: repeating-linear-gradient(0deg, #cbd5e1 0 6px, transparent 6px 30px);
+}
+.prop-lamp {
+  width: 14px; height: 260px; margin: -130px 0 0 -7px;
+  background: #334155; display: flex; justify-content: center;
+}
+.prop-lamp::before {
+  content: ""; width: 42px; height: 18px; background: #fef08a;
+  box-shadow: 0 0 55px 18px rgba(254, 240, 138, 0.75);
+}
+.prop-cone {
+  width: 0; height: 0; margin: -28px 0 0 -20px;
+  border-left: 20px solid transparent; border-right: 20px solid transparent;
+  border-bottom: 52px solid #f97316;
+}
+.prop-full {
+  width: 130px; height: 64px; margin: -32px 0 0 -65px;
+  background: #090b10; border: 3px solid #ef4444;
+  color: #ef4444; font-weight: 900; font-size: 0.9rem;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 26px rgba(239,68,68,.75);
+}
+.prop-doorframe {
+  width: 120px; height: 230px; margin: -115px 0 0 -60px;
+  border: 14px solid #ffffff; border-bottom: none;
+  box-shadow: 0 0 36px rgba(255,255,255,.55);
+}
+.prop-escape {
+  width: 120px; height: 230px; margin: -115px 0 0 -60px;
+  background: radial-gradient(circle, #ffffff, #fde047 50%, #3b3516 100%);
+  border: 5px solid #fef08a; box-shadow: 0 0 65px rgba(254,240,138,.9);
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  color: #18181b; font-weight: 900; font-size: 0.78rem;
+}
+
+/* ====== 2.5〜3m エンティティ（融合体 / 規制モード巨大犬） ====== */
+.entity-actor {
+  width: 150px; height: 290px; margin: -145px 0 0 -75px;
+  display: flex; align-items: flex-end; justify-content: center;
+  pointer-events: none;
+}
+.entity-horror {
+  width: 105px; height: 280px; position: relative;
+  display: flex; flex-direction: column; align-items: center;
+  animation: limpWalk 1.1s ease-in-out infinite;
+}
+.ent-head {
+  width: 58px; height: 66px; border-radius: 44% 48% 40% 42%;
+  background: radial-gradient(circle at 40% 35%, #52525b, #09090b);
+  border: 2px dashed #991b1b;
+  position: relative;
+}
+.ent-eye {
+  position: absolute; top: 24px; left: 22px; width: 12px; height: 12px;
+  border-radius: 50%; background: #fef08a;
+  box-shadow: 0 0 18px 6px rgba(254, 240, 138, 0.9);
+}
+.ent-torso {
+  width: 82px; height: 195px; margin-top: -6px;
+  background: linear-gradient(160deg, #27272a 0%, #18181b 50%, #3f3f46 100%);
+  border-radius: 18px 26px 8px 12px;
+  box-shadow: 0 0 36px rgba(0, 0, 0, 0.95);
+  position: relative;
+}
+.ent-stitch {
+  position: absolute; inset: 14px 36px; border-left: 3px dashed #dc2626;
+}
+.ent-pipe {
+  position: absolute; right: -14px; top: 44px; width: 14px; height: 140px;
+  background: linear-gradient(90deg, #78716c, #292524); transform: rotate(12deg);
+}
+
+.entity-dog { display: none; flex-direction: column; align-items: center; }
+body[data-mode="dog"] .entity-horror { display: none; }
+body[data-mode="dog"] .entity-dog { display: flex; animation: dogBounce 0.6s ease-in-out infinite alternate; }
+.dog-photo {
+  width: 210px; height: 220px; border-radius: 24px;
+  background: var(--dog-tex, radial-gradient(circle, #fde68a, #f59e0b)) center/cover;
+  border: 5px solid #f472b6;
+  box-shadow: 0 0 42px rgba(244, 114, 182, 0.8);
+}
+.dog-tag {
+  margin-top: 6px; background: #ec4899; color: #fff; font-size: 0.72rem;
+  font-weight: 800; padding: 2px 8px; border-radius: 999px;
+}
+
+/* ====== オーバーレイ・HUD ====== */
+.flashlight-overlay {
+  position: fixed; inset: 0; z-index: 4; pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, transparent 18%, rgba(0,0,0,0.42) 55%, rgba(0,0,0,0.82) 100%);
+  transition: background 0.25s ease;
+}
+body.light-off .flashlight-overlay {
+  background: radial-gradient(circle at 50% 50%, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.92) 85%);
+}
+body[data-biome="dreamcore"] .flashlight-overlay { background: none; }
+
+.danger-pulse {
+  position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0;
+  box-shadow: inset 0 0 110px 28px rgba(239, 68, 68, 0.85);
+  transition: opacity 0.2s ease;
+}
+body[data-mode="dog"] .danger-pulse {
+  box-shadow: inset 0 0 110px 28px rgba(244, 114, 182, 0.85);
+}
+
+.scanlines {
+  position: fixed; inset: 0; z-index: 6; pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px);
+}
+.vignette {
+  position: fixed; inset: 0; z-index: 7; pointer-events: none;
+  background: radial-gradient(circle, transparent 48%, rgba(0,0,0,.72) 100%);
+}
+.crosshair {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  z-index: 9; pointer-events: none; color: rgba(255,255,255,.55); font-size: 1rem;
+}
+
+.vhs-hud {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 12;
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  padding: 9px 14px; font-size: 0.75rem; letter-spacing: 0.08em;
+  text-shadow: 0 1px 6px rgba(0,0,0,.95); pointer-events: none;
+}
+.rec { color: #ef4444; font-weight: 800; animation: blink 1.2s steps(2,start) infinite; }
+.clock.reversing { color: #f87171; text-shadow: 0 0 10px rgba(248,113,113,.9); }
+
+.hud-panel {
+  position: fixed; top: 40px; left: 14px; z-index: 12;
+  width: min(390px, calc(100vw - 28px));
+  background: var(--panel-bg); border: 1px solid var(--border);
+  padding: 10px 12px; backdrop-filter: blur(4px);
+}
+.hud-panel.collapsed .hud-body { display: none; }
+.terminal-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.7rem; }
+.badge { padding: 2px 6px; border: 1px solid var(--accent); color: var(--accent); font-weight: 700; }
+.meta-inline { color: var(--muted); flex: 1; }
+.level-title { margin: 7px 0 4px; font-size: 1rem; color: var(--accent); }
+.report-text { margin: 0 0 8px; font-size: 0.75rem; line-height: 1.55; max-height: 92px; overflow-y: auto; }
+.api-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.api-pills span { font-size: 0.62rem; padding: 1px 5px; background: #1e2430; color: #93c5fd; border-radius: 3px; }
+
+.quick-bar {
+  position: fixed; top: 40px; right: 14px; z-index: 12;
+  display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 440px;
+}
+.btn-chip, .btn-mini, .btn-main, .btn-sub {
+  font-family: inherit; cursor: pointer; border-radius: 4px; font-weight: 700;
+}
+.btn-chip {
+  background: rgba(12,15,20,.84); color: var(--ink); border: 1px solid var(--border);
+  padding: 6px 10px; font-size: 0.72rem; text-decoration: none;
+}
+.btn-chip:hover { border-color: var(--accent); color: var(--accent); }
+.btn-chip.btn-danger { border-color: #f43f5e; color: #fda4af; }
+.btn-mini { background: transparent; color: var(--accent); border: 1px solid var(--border); font-size: 0.68rem; padding: 2px 7px; }
+.btn-main { background: var(--accent); color: #12120c; border: none; padding: 9px 16px; font-size: 0.84rem; }
+.btn-sub { background: #1e2430; color: var(--ink); border: 1px solid var(--border); padding: 9px 14px; font-size: 0.82rem; }
+
+.bottom-bar {
+  position: fixed; bottom: 12px; left: 14px; right: 14px; z-index: 12;
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px;
+  pointer-events: none;
+}
+.stamina-wrap { width: 210px; background: rgba(12,13,10,.78); border: 1px solid var(--border); padding: 6px 8px; }
+.stamina-label { font-size: 0.66rem; color: var(--muted); display: block; margin-bottom: 4px; }
+.stamina-track { height: 7px; background: #1f2937; overflow: hidden; }
+.stamina-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #22d3ee, #fde047); transition: width 0.08s linear; }
+.ctrl-hint {
+  font-size: 0.7rem; background: rgba(12,13,10,.78); border: 1px solid var(--border);
+  padding: 6px 10px; color: var(--ink);
+}
+
+.interact-prompt {
+  position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 13;
+  background: rgba(10, 14, 20, 0.9); border: 1px solid #22d3ee; color: #67e8f9;
+  padding: 8px 16px; font-size: 0.85rem; font-weight: 800; letter-spacing: 0.06em;
+  box-shadow: 0 0 22px rgba(34,211,238,.4);
+}
+
+.glitch-toast {
+  position: fixed; left: 50%; top: 44%; transform: translate(-50%,-50%); z-index: 11;
+  max-width: min(620px, 88vw); padding: 12px 18px;
+  background: rgba(10,10,8,.76); border-left: 3px solid #ef4444;
+  font-size: 1rem; line-height: 1.6; pointer-events: none; opacity: 0;
+  text-shadow: 2px 0 rgba(239,68,68,.75), -2px 0 rgba(34,211,238,.6);
+  transition: opacity 0.3s ease;
+}
+.glitch-toast.show { opacity: 1; }
+
+/* ====== モーダル群（筐体・本・缶・捕獲・調査報告書） ====== */
+.overlay-modal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(6, 8, 12, 0.68); backdrop-filter: blur(3px);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.crt-cabinet {
+  width: min(1120px, 94vw); height: min(800px, 88vh);
+  background: #0b0f17; border: 3px solid #22d3ee;
+  box-shadow: 0 0 55px rgba(34,211,238,.45);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.modal-bar {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 10px 14px; background: #0f172a; border-bottom: 1px solid #1e293b;
+}
+.modal-title { color: #22d3ee; font-weight: 800; font-size: 0.86rem; }
+.modal-actions { display: flex; gap: 8px; }
+.arcade-iframe { flex: 1; width: 100%; border: none; background: #090b10; }
+
+.book-sheet {
+  width: min(640px, 92vw); max-height: 82vh;
+  background: #231b12; border: 3px solid #854d0e; color: #fef3c7;
+  display: flex; flex-direction: column;
+}
+.book-meta { padding: 8px 16px; font-size: 0.72rem; color: #d6c59f; border-bottom: 1px dashed #78350f; }
+.book-body { padding: 18px; line-height: 1.9; font-size: 0.94rem; overflow-y: auto; }
+
+.can-card {
+  width: min(520px, 92vw); background: #111827; border: 2px solid var(--accent);
+  padding: 20px; display: flex; gap: 18px; align-items: center;
+}
+.can-visual {
+  width: 96px; height: 150px; border-radius: 12px; flex-shrink: 0;
+  background: linear-gradient(90deg, #cbd5e1, #f8fafc 45%, #94a3b8);
+  color: #111827; display: flex; align-items: center; justify-content: center;
+  padding: 8px; font-size: 0.65rem; font-weight: 800; word-break: break-all; text-align: center;
+}
+.can-info h3 { margin: 0 0 6px; color: var(--accent); font-size: 1rem; }
+.can-meta { font-size: 0.72rem; color: var(--muted); margin: 0 0 8px; }
+
+.caught-box {
+  width: min(480px, 92vw); background: #140c0e; border: 2px solid #ef4444;
+  padding: 22px; text-align: center;
+}
+.caught-box.dog-caught { background: #261221; border-color: #f472b6; }
+.caught-img {
+  width: 200px; height: 180px; margin: 0 auto 14px; border-radius: 14px;
+  background: #09090b center/cover;
+}
+
+.report-sheet {
+  width: min(680px, 94vw); max-height: 86vh; overflow-y: auto;
+  background: #0f141e; border: 2px solid var(--accent); padding-bottom: 16px;
+}
+.report-stats { padding: 14px 16px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 0.82rem; }
+.stat-box { background: #182030; padding: 8px 10px; border-radius: 6px; }
+.trace-form { padding: 0 16px 14px; font-size: 0.8rem; }
+.trace-inputs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.trace-inputs input {
+  flex: 1; min-width: 140px; padding: 8px; background: #090d14;
+  border: 1px solid var(--border); color: var(--ink); font-family: inherit;
+}
+.traces-list-wrap { padding: 0 16px; }
+.traces-list-wrap h4 { margin: 6px 0; font-size: 0.82rem; color: var(--accent); }
+.traces-list { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto; font-size: 0.76rem; }
+.traces-list li { padding: 6px 0; border-bottom: 1px solid #1e293b; }
+
+@keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:.2} }
+@keyframes flicker { 0%,19%,21%,23%,54%,56%,100%{opacity:1} 20%,24%,55%{opacity:.18} }
+@keyframes waterFlow { from{background-position:0 0} to{background-position:180px 180px} }
+@keyframes eyeBlink { 0%,90%,100%{opacity:1} 95%{opacity:0} }
+@keyframes limpWalk { 0%,100%{transform:translateY(0) rotate(-3deg)} 50%{transform:translateY(-10px) rotate(4deg)} }
+@keyframes dogBounce { from{transform:translateY(0) scale(1)} to{transform:translateY(-12px) scale(1.03)} }
+
+/* ====== Three.js キャンバス（第1段階移行：迷路は WebGL で描画） ====== */
+.three-canvas { display: block; width: 100%; height: 100%; }

@@ -1,0 +1,7 @@
+# API の結果の一時保存（自動で作られる）
+cache/
+# このアプリ（Claude）用の設定
+.claude/
+# 手元だけに残すもの：筋肉回転寿司のころのコードと旧CSS、APIの生の応答の見本
+archive/
+samples/
