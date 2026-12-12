@@ -89,34 +89,23 @@ function pos_mod(int $a, int $b): int
 
 /**
  * マクロ区画 (rx, rz) のバイオームを決定
+ *
+ * 現在の初期階層（Level 0）はどの方向へ歩いても lobby のみ。
+ * 他のバイオーム（WORLD_BIOMES の poolrooms 〜 dreamcore）は、後のステップで
+ * エレベーターや床の穴から別階層（$level >= 1）へ遷移させるために残している。
  */
-function get_region_biome_id(int $seed, int $rx, int $rz, bool $isRealDay = true): string
+function get_region_biome_id(int $seed, int $rx, int $rz, bool $isRealDay = true, int $level = 0): string
 {
-    // スタート地点 (0, 0) は必ず黄ばんだ廊下 / ロビー
-    if ($rx === 0 && $rz === 0) {
+    if ($level === 0) {
         return 'lobby';
     }
-    // すぐ隣に多彩な空間が出やすいように調整
-    $dist = abs($rx) + abs($rz);
-    $h = coord_hash($seed, $rx, $rz, 11);
 
+    // ---- 以下は Level 1 以降（未接続）：区画ごとにバイオームを混在させる ----
     // 現実が昼なら深夜の駐車場、現実が夜なら偽物の青空が出やすい（昼夜逆転）
     $keys = ['lobby', 'poolrooms', 'suburbia', 'mall', 'library', 'parking', 'dreamcore'];
-    if ($isRealDay) {
-        $keys[] = 'parking';
-    } else {
-        $keys[] = 'dreamcore';
-    }
-
-    // 深層（dist >= 4）ではレア空間も混ぜる
-    $id = $keys[$h % count($keys)];
-    if ($dist === 1) {
-        // 最初の部屋のすぐ隣 4 方向は必ず分かりやすい人気エリアにする
-        $firstRing = ['poolrooms', 'mall', 'library', 'suburbia'];
-        $idx = pos_mod($rx * 2 + $rz + 4, 4);
-        return $firstRing[$idx];
-    }
-    return $id;
+    $keys[] = $isRealDay ? 'parking' : 'dreamcore';
+    $h = coord_hash($seed, $rx, $rz, 11);
+    return $keys[$h % count($keys)];
 }
 
 /**
@@ -308,7 +297,7 @@ function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true
 }
 
 /**
- * 中心 (cx, cz) から半径 $radius の 9×9 チャンクを生成
+ * 中心 (cx, cz) から半径 $radius のチャンク（(2r+1)×(2r+1)）を生成
  */
 function generate_world_window(int $seed, int $cx, int $cz, int $radius = 4, bool $isRealDay = true): array
 {

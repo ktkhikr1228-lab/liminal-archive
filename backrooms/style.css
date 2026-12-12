@@ -520,6 +520,7 @@ body[data-mode="dog"] .danger-pulse {
   padding: 10px 12px; backdrop-filter: blur(4px);
 }
 .hud-panel.collapsed .hud-body { display: none; }
+.hud-panel.collapsed { width: auto; padding: 5px 8px; }
 .terminal-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.7rem; }
 .badge { padding: 2px 6px; border: 1px solid var(--accent); color: var(--accent); font-weight: 700; }
 .meta-inline { color: var(--muted); flex: 1; }
@@ -566,15 +567,31 @@ body[data-mode="dog"] .danger-pulse {
   box-shadow: 0 0 22px rgba(34,211,238,.4);
 }
 
+/* 文字化け断片：視界の中央を塞がないよう左下（スタミナバーの上）に小さく出す。クリック・Pointer Lock は素通し */
 .glitch-toast {
-  position: fixed; left: 50%; top: 44%; transform: translate(-50%,-50%); z-index: 11;
-  max-width: min(620px, 88vw); padding: 12px 18px;
-  background: rgba(10,10,8,.76); border-left: 3px solid #ef4444;
-  font-size: 1rem; line-height: 1.6; pointer-events: none; opacity: 0;
-  text-shadow: 2px 0 rgba(239,68,68,.75), -2px 0 rgba(34,211,238,.6);
+  position: fixed; left: 14px; bottom: 64px; z-index: 11;
+  max-width: min(340px, 60vw); padding: 6px 10px;
+  background: rgba(10,10,8,.6); border-left: 3px solid #ef4444;
+  font-size: 0.74rem; line-height: 1.45;
+  pointer-events: none !important; user-select: none; opacity: 0;
+  text-shadow: 1px 0 rgba(239,68,68,.75), -1px 0 rgba(34,211,238,.6);
   transition: opacity 0.3s ease;
 }
-.glitch-toast.show { opacity: 1; }
+.glitch-toast.show { opacity: 0.85; }
+
+/* 開始直後の目標表示（数秒でフェードアウト） */
+.objective-toast {
+  position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 11;
+  padding: 6px 16px; background: rgba(10,10,8,.62); border-bottom: 1px solid var(--accent);
+  color: var(--ink); font-size: 0.86rem; letter-spacing: 0.08em; white-space: nowrap;
+  pointer-events: none; user-select: none; opacity: 0; transition: opacity 0.8s ease;
+}
+.objective-toast.show { opacity: 1; }
+
+/* マウス感度スライダー */
+.sens-chip { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+.sens-chip input[type="range"] { width: 84px; accent-color: var(--accent); cursor: pointer; }
+.report-hint { grid-column: 1 / -1; color: var(--muted); font-size: 0.78rem; }
 
 /* ====== モーダル群（筐体・本・缶・捕獲・調査報告書） ====== */
 .overlay-modal {

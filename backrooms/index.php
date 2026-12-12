@@ -93,8 +93,10 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
   <div class="vignette" aria-hidden="true"></div>
   <div class="crosshair" aria-hidden="true">+</div>
 
-  <!-- 文字化けテキスト用レイヤー -->
+  <!-- 文字化けテキスト用レイヤー（右下の隅。クリック・Pointer Lock を妨げない） -->
   <div class="glitch-toast" id="glitch-toast" aria-live="polite"></div>
+  <!-- 開始直後に数秒だけ出す目標 -->
+  <div class="objective-toast" id="objective-toast" aria-live="polite">目標：出口を探し、空間の記録を集める</div>
   <!-- インタラクト案内 -->
   <div class="interact-prompt hidden" id="interact-prompt"></div>
 
@@ -135,6 +137,9 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     <button type="button" class="btn-chip" id="btn-light">🔦 懐中電灯: ON (F)</button>
     <button type="button" class="btn-chip" id="btn-audio">🔇 音: OFF</button>
     <button type="button" class="btn-chip btn-report" id="btn-open-report">📋 調査報告書</button>
+    <label class="btn-chip sens-chip" title="マウス感度（ブラウザに保存）">
+      🖱 感度 <input type="range" id="sens-range" min="0.05" max="0.6" step="0.01" value="0.22"> <span id="sens-value">1.0x</span>
+    </label>
   </div>
 
   <!-- 左下：スタミナバー＆操作ガイド -->

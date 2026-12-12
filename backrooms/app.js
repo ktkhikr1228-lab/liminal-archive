@@ -1,7 +1,7 @@
 /**
  * 補助用 JS：
  * - スーパー地下 3D オープニング制御
- * - 無限チャンク（api_chunk.php）＋ 9×9 視界カリング描画
+ * - 無限チャンク（api_chunk.php）＋ 13×13 視界カリング描画
  * - WASD 歩行 / Shift ダッシュ（スタミナ） / F 懐中電灯 / 右クリック VHS ズーム / E インタラクト
  * - 2.5〜3m 融合体 AI ＆ 規制モード（巨大犬）＋ 画面端赤/ピンク点滅
  * - 逆行する時計・文字化け API・自販機・図書館の本・アーケード筐体・調査報告書・Web Audio 環境音
@@ -71,6 +71,17 @@ import { createWorld } from "./three_world.js";
   const RESPAWN_MIN_CELLS = 10;
   const RESPAWN_MAX_CELLS = 12;
 
+  // [E] インタラクトの反応距離（px = cm）。プロップの正面からこの距離以内だけ反応する
+  const INTERACT_RANGE = 120;
+  // 自販機 1 台から白い缶が出る回数の上限（以降は本当に売切）
+  const VENDING_MAX_CANS = 2;
+  const vendingDispensed = new Map(); // セルキー → 出た本数
+
+  // マウス感度（度 / px）。localStorage に保存
+  const SENS_KEY = "liminal.mouseSens";
+  const SENS_DEFAULT = 0.22;
+  let mouseSens = Number(localStorage.getItem(SENS_KEY)) || SENS_DEFAULT;
+
   // 1. スーパー地下 3D オープニング
   const opStage = document.getElementById("opening-stage");
   const opWorld = document.getElementById("opening-world");
@@ -78,12 +89,38 @@ import { createWorld } from "./three_world.js";
   const opCaption = document.getElementById("op-caption");
 
   function finishOpening() {
+    if (!inOpening) return;
     inOpening = false;
     document.body.classList.remove("in-opening");
     if (opStage) {
       opStage.classList.add("fade-out");
       setTimeout(() => opStage.classList.add("hidden"), 650);
     }
+    showObjective();
+    // 左上の説明パネルは開始から数秒後（または最初に歩いたとき）に自動で折りたたむ
+    setTimeout(autoCollapseHud, 6000);
+  }
+
+  // 開始直後に 1 行だけ目標を出してフェードアウト
+  function showObjective() {
+    const el = document.getElementById("objective-toast");
+    if (!el) return;
+    setTimeout(() => el.classList.add("show"), 700);
+    setTimeout(() => el.classList.remove("show"), 5200);
+  }
+
+  // 説明パネルの折りたたみ（手動トグルを触った後は自動では動かさない）
+  const hudPanel = document.getElementById("hud-panel");
+  const btnToggleHud = document.getElementById("btn-toggle-hud");
+  let hudTouched = false;
+  function setHudCollapsed(collapsed) {
+    hudPanel?.classList.toggle("collapsed", collapsed);
+    if (btnToggleHud) btnToggleHud.textContent = collapsed ? "説明を表示" : "隠す";
+  }
+  function autoCollapseHud() {
+    if (hudTouched || inOpening) return;
+    hudTouched = true;
+    setHudCollapsed(true);
   }
 
   document.getElementById("btn-open-door")?.addEventListener("click", () => {
@@ -104,7 +141,14 @@ import { createWorld } from "./three_world.js";
   document.getElementById("btn-skip-op")?.addEventListener("click", finishOpening);
 
   // 2. セル描画は Three.js レイヤー（three_world.js）に移行。ここではセルデータの登録とカリングのみ行う
-  const world = createWorld({ container: viewport, cellSize: CELL_SIZE });
+  // 額縁絵画の画像は api_art.php 経由で同一オリジンにする（WebGL テクスチャは CORS なしの外部画像を使えない）
+  const artSrc = boot.ctx?.art?.ok && boot.ctx.art.url ? `api_art.php?u=${encodeURIComponent(boot.ctx.art.url)}` : "";
+  const world = createWorld({ container: viewport, cellSize: CELL_SIZE, artUrl: artSrc });
+  // ?debug=1 のときだけ、検証用に描画レイヤーとセルデータを公開する
+  if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
+    world, cellMap,
+    teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
+  };
 
   function registerCells(cells) {
     for (const c of cells || []) {
@@ -211,6 +255,17 @@ import { createWorld } from "./three_world.js";
 
   // 4. カメラ更新・最寄りインタラクト検出
   let activeInteract = null;
+  let activeInteractKey = "";
+
+  function vendingLeft(key) {
+    return VENDING_MAX_CANS - (vendingDispensed.get(key) || 0);
+  }
+  function interactLabel(it, key) {
+    if (it.kind !== "vending") return it.label;
+    return vendingLeft(key) > 0
+      ? "[E] 自販機のボタンを押す"
+      : "自販機：売切ランプが点いている（もう何も出てこない）";
+  }
 
   function applyCamera() {
     root.style.setProperty("--cam-x", camX.toFixed(1) + "px");
@@ -247,26 +302,29 @@ import { createWorld } from "./three_world.js";
       }
     }
 
-    // 周囲 3×3 から最寄りのインタラクト可能オブジェクトを検出
+    // 周囲 3×3 から、プロップの正面が INTERACT_RANGE 以内にある最寄りの対象を検出
+    // （セル中心ではなく実際の置き場所で測るので、離れればすぐ消え、隣の対象を奪わない）
     activeInteract = null;
-    let bestDist = 170;
+    activeInteractKey = "";
+    let bestDist = INTERACT_RANGE;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const c = cellMap.get(`${gx + dx},${gz + dz}`);
+        const key = `${gx + dx},${gz + dz}`;
+        const c = cellMap.get(key);
         if (c && c.interact) {
-          const tx = (c.gx + 0.5) * CELL_SIZE;
-          const tz = (c.gz + 0.5) * CELL_SIZE;
-          const d = Math.hypot(tx - camX, tz - camZ);
+          const at = world.interactPoint(key) || { x: (c.gx + 0.5) * CELL_SIZE, z: (c.gz + 0.5) * CELL_SIZE };
+          const d = Math.hypot(at.x - camX, at.z - camZ);
           if (d < bestDist) {
             bestDist = d;
             activeInteract = c.interact;
+            activeInteractKey = key;
           }
         }
       }
     }
     if (interactPrompt) {
       if (activeInteract && !modalOpen && !inOpening) {
-        interactPrompt.textContent = activeInteract.label;
+        interactPrompt.textContent = interactLabel(activeInteract, activeInteractKey);
         interactPrompt.classList.remove("hidden");
       } else {
         interactPrompt.classList.add("hidden");
@@ -364,10 +422,12 @@ import { createWorld } from "./three_world.js";
     });
     const iframe = document.getElementById("arcade-iframe");
     if (iframe) iframe.src = "about:blank";
+    applyCamera(); // 売切などでプロンプトの文言が変わるので更新
   }
 
   async function triggerInteract() {
     if (!activeInteract || modalOpen || inOpening) return;
+    if (activeInteract.kind === "vending" && vendingLeft(activeInteractKey) <= 0) return; // 本当に売切
     modalOpen = true;
     dragging = false;
     keys.clear();
@@ -396,6 +456,7 @@ import { createWorld } from "./three_world.js";
         document.getElementById("book-body").textContent = "インクが滲んで読めない……";
       }
     } else if (activeInteract.kind === "vending") {
+      vendingDispensed.set(activeInteractKey, (vendingDispensed.get(activeInteractKey) || 0) + 1);
       document.getElementById("can-modal").classList.remove("hidden");
       document.getElementById("can-label").textContent = "印刷中...";
       try {
@@ -434,7 +495,8 @@ import { createWorld } from "./three_world.js";
         <div class="stat-box">最大到達 DEPTH: <strong>${stats.maxDepth}m</strong></div>
         <div class="stat-box">発見した空間数: <strong>${stats.biomes.size} 箇所</strong></div>
         <div class="stat-box">読んだ本 / 飲んだ缶: <strong>${stats.booksRead} 冊 / ${stats.cansDrunk} 本</strong></div>
-        <div class="stat-box">遊んだ筐体 / 捕獲回数: <strong>${stats.arcadesPlayed} 回 / ${stats.caughtCount} 回</strong></div>`;
+        <div class="stat-box">遊んだ筐体 / 捕獲回数: <strong>${stats.arcadesPlayed} 回 / ${stats.caughtCount} 回</strong></div>
+        <div class="stat-box report-hint">ヒント：本・缶・筐体・新しい空間がすべて記録になる。深く潜った部屋の中央には、緑に光る脱出ゲートがあるらしい。</div>`;
     }
     document.getElementById("report-modal")?.classList.remove("hidden");
     await loadTracesList();
@@ -492,10 +554,28 @@ import { createWorld } from "./three_world.js";
   }
   btnLight?.addEventListener("click", toggleFlashlight);
 
-  document.getElementById("btn-toggle-hud")?.addEventListener("click", (e) => {
-    const collapsed = document.getElementById("hud-panel")?.classList.toggle("collapsed");
-    e.target.textContent = collapsed ? "表示" : "隠す";
+  btnToggleHud?.addEventListener("click", () => {
+    hudTouched = true;
+    setHudCollapsed(!hudPanel?.classList.contains("collapsed"));
   });
+
+  // マウス感度スライダー
+  const sensInput = document.getElementById("sens-range");
+  const sensValue = document.getElementById("sens-value");
+  function showSens() {
+    if (sensValue) sensValue.textContent = (mouseSens / SENS_DEFAULT).toFixed(1) + "x";
+  }
+  if (sensInput) {
+    sensInput.value = String(mouseSens);
+    sensInput.addEventListener("input", () => {
+      mouseSens = Number(sensInput.value) || SENS_DEFAULT;
+      localStorage.setItem(SENS_KEY, String(mouseSens));
+      showSens();
+    });
+    // 調整後はフォーカスを外し、WASD / 矢印キーがスライダーに取られないようにする
+    sensInput.addEventListener("change", () => sensInput.blur());
+  }
+  showSens();
 
   // Web Audio 60Hz 蛍光灯ブーン音（任意 ON/OFF）
   let audioCtx = null, osc = null, gainNode = null, audioOn = false;
@@ -548,8 +628,8 @@ import { createWorld } from "./three_world.js";
   window.addEventListener("mousemove", (e) => {
     if (inOpening || modalOpen) return;
     if (document.pointerLockElement === viewport || dragging) {
-      camYaw += e.movementX * 0.22;
-      camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * 0.22));
+      camYaw += e.movementX * mouseSens;
+      camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * mouseSens));
       applyCamera();
     }
   });
@@ -558,6 +638,7 @@ import { createWorld } from "./three_world.js";
     const k = e.key.toLowerCase();
     if (k === "escape" && modalOpen) { closeAllModals(); return; }
     if (inOpening || modalOpen) return;
+    if (e.target instanceof HTMLInputElement) return; // 感度スライダーなどの操作中
     if (k === "f") { toggleFlashlight(); return; }
     if (k === "e") { triggerInteract(); return; }
     keys.add(k);
@@ -606,6 +687,7 @@ import { createWorld } from "./three_world.js";
         if (canStand(camX + dx, camZ)) { camX += dx; moved = true; }
         if (canStand(camX, camZ + dz)) { camZ += dz; moved = true; }
         if (moved) {
+          if (!hudTouched) autoCollapseHud();
           stepPhase += (wantSprint ? 18 : 13) * dt;
           applyCamera();
         }
@@ -640,23 +722,23 @@ import { createWorld } from "./three_world.js";
     clockEl.textContent = `${reverseLeft > 0 ? "◀ " : ""}${year}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   }, 1000);
 
-  // 11. 時々現れる文字化けテキスト API
+  // 11. 時々現れる文字化けテキスト API（画面右下の隅に、控えめな頻度で）
   const glitchToast = document.getElementById("glitch-toast");
   function scheduleGlitch() {
     setTimeout(async () => {
-      if (!inOpening && !modalOpen && glitchToast) {
+      if (!inOpening && !modalOpen && glitchToast && Math.random() < 0.7) {
         try {
           const res = await fetch(`api_glitch.php?t=${Date.now()}`);
           const data = await res.json();
           if (data?.ok && data.corrupted) {
             glitchToast.textContent = data.corrupted;
             glitchToast.classList.add("show");
-            setTimeout(() => glitchToast.classList.remove("show"), 3600);
+            setTimeout(() => glitchToast.classList.remove("show"), 3000);
           }
         } catch (e) {}
       }
       scheduleGlitch();
-    }, 9000 + Math.random() * 9000);
+    }, 28000 + Math.random() * 22000);
   }
   scheduleGlitch();
 

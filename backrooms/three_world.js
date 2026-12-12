@@ -5,6 +5,8 @@
  * - 霧・バイオーム別の背景色（屋外は透明にして CSS の空レイヤーを見せる）
  * - RoomEnvironment の環境マップで金属マテリアルが暗くならないようにする
  * - 開始の部屋の "vending" プロップ（セル -1,-1）に assets/models/test_vending.glb を 1 台配置（当たり判定あり）
+ *   自販機は壁際かつ部屋の隅に寄せ、通路側に余裕を持たせる
+ * - 額縁絵画は Met Museum の画像（api_art.php で同一オリジン化）をテクスチャに貼る
  *   他のセルの自販機は第1段階では仮の箱（第2段階で GLB 化）
  *
  * 座標系：app.js は CSS 時代の px 単位（1px = 1cm、y は下向き、床 y=+160px）。
@@ -81,7 +83,36 @@ const stripeTex = (aniso) => canvasTexture(256, 1024, (g, w, h) => {
   g.fillStyle = "rgba(0,0,0,0.35)"; g.fillRect(0, h - 40, w, 6);         // 巾木の上端
 }, 10, 1, aniso);
 
-export function createWorld({ container, cellSize }) {
+// 額縁絵画の代わりに出す絵（画像が来るまで／取得失敗時）。無地の板にならないよう人物の肖像風に描く
+const portraitFallbackTex = () => canvasTexture(256, 320, (g, w, h) => {
+  const bg = g.createRadialGradient(w * 0.5, h * 0.4, 10, w * 0.5, h * 0.5, h * 0.7);
+  bg.addColorStop(0, "#6b5a3a"); bg.addColorStop(1, "#1f170d");
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#2a2118";                                   // 肩・胴
+  g.beginPath(); g.ellipse(w * 0.5, h * 1.02, w * 0.42, h * 0.36, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = "#b08a64";                                   // 顔
+  g.beginPath(); g.ellipse(w * 0.5, h * 0.42, w * 0.15, h * 0.15, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = "#3a2a1a";                                   // 髪
+  g.beginPath(); g.ellipse(w * 0.5, h * 0.33, w * 0.17, h * 0.1, 0, Math.PI, Math.PI * 2); g.fill();
+  speckle(g, w, h, 0.06, 3000);                              // 古い油絵のひび
+}, 1, 1, 4);
+// 窓の向こうの廃墟（夜空・崩れたビル・隙間の怪物の目）
+const ruinWindowTex = () => canvasTexture(512, 352, (g, w, h) => {
+  const sky = g.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, "#0b1222"); sky.addColorStop(1, "#334155");
+  g.fillStyle = sky; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#05070c";
+  const bld = [[0.02, 0.45, 0.16], [0.2, 0.3, 0.14], [0.37, 0.55, 0.12], [0.62, 0.25, 0.2], [0.85, 0.5, 0.14]];
+  for (const [x, top, bw] of bld) g.fillRect(x * w, top * h, bw * w, h);
+  g.fillStyle = "rgba(253,224,71,0.55)";                     // まばらな窓明かり
+  for (let i = 0; i < 18; i++) g.fillRect(((i * 97) % 100) / 100 * w, (0.55 + ((i * 37) % 40) / 100) * h, 5, 7);
+  g.fillStyle = "#fef08a";                                   // 隙間の怪物の目
+  g.beginPath(); g.arc(w * 0.565, h * 0.62, 3, 0, Math.PI * 2); g.fill();
+  g.fillStyle = "#475569";                                   // 窓の十字の桟
+  g.fillRect(w / 2 - 6, 0, 12, h); g.fillRect(0, h / 2 - 6, w, 12);
+}, 1, 1, 4);
+
+export function createWorld({ container, cellSize, artUrl = "" }) {
   const CS = cellSize * PX;
 
   // ---- renderer / scene / camera ----
@@ -150,6 +181,24 @@ export function createWorld({ container, cellSize }) {
   const waterMat = new THREE.MeshStandardMaterial({
     color: 0x22d3ee, transparent: true, opacity: 0.45, roughness: 0.08, metalness: 0.1, depthWrite: false,
   });
+  // 壁掛けの絵・窓：壁から少し浮かせ、さらに polygonOffset で手前に描いて Z-fighting を防ぐ
+  const decalOpts = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
+  const paintingMat = new THREE.MeshStandardMaterial({ map: portraitFallbackTex(), roughness: 0.8, ...decalOpts });
+  const ruinTex = ruinWindowTex();
+  const windowMat = new THREE.MeshStandardMaterial({
+    map: ruinTex, emissiveMap: ruinTex, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.3, ...decalOpts,
+  });
+  if (artUrl) {
+    // 読み込み完了後に map を差し替える（差し替え前もフォールバックの絵が出ているので無地にはならない）
+    new THREE.TextureLoader().load(artUrl, (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = maxAniso;
+      const old = paintingMat.map;
+      paintingMat.map = tex;
+      paintingMat.needsUpdate = true;
+      old?.dispose();
+    }, undefined, () => console.warn("[three_world] 絵画画像の読み込みに失敗。代わりの絵を表示します"));
+  }
   const propMats = {};
   const propMat = (color, emissive = 0, ei = 0) => {
     const key = `${color}/${emissive}/${ei}`;
@@ -179,6 +228,14 @@ export function createWorld({ container, cellSize }) {
     return null;
   }
   const firstWall = (c) => ["N", "S", "W", "E"].find((s) => c.walls[s]) || null;
+  // 壁 side に沿って、直交する壁がある側（部屋の隅）へ寄せる量。通路側に余白を残すため
+  const ALONG = { N: ["W", "E", 1, 0], S: ["W", "E", 1, 0], W: ["N", "S", 0, 1], E: ["N", "S", 0, 1] };
+  function slideToCorner(c, side, f, halfW) {
+    const [neg, pos, ax, az] = ALONG[side];
+    const room = CS / 2 - WALL_T - halfW - 0.04;  // 隅の壁との隙間 4cm
+    const dir = c.walls[neg] ? -1 : c.walls[pos] ? 1 : 0;
+    return { ...f, x: f.x + ax * dir * room, z: f.z + az * dir * room };
+  }
 
   // ---- 自販機 GLB（1 回だけ読み込んで各アンカーに複製） ----
   let vendingTemplate = null;
@@ -223,6 +280,7 @@ export function createWorld({ container, cellSize }) {
     const lights = [];
     const solids = [];
     const anchors = [];
+    let interactAt = null;   // [E] の反応位置（プロップの正面）。null ならセル中心
 
     // 床
     const floor = new THREE.Mesh(unitPlane, m.floor);
@@ -271,12 +329,15 @@ export function createWorld({ container, cellSize }) {
       if (p === "vending" && `${c.gx},${c.gz}` !== GLB_VENDING_CELL) {
         // 第1段階：GLB は 1 台だけ。ほかの自販機は仮の箱
         const side = firstWall(c);
-        const f = side ? wallFrame(c, side, WALL_T + 0.4) : { x: cx, z: cz, ry: 0 };
+        const f = side ? slideToCorner(c, side, wallFrame(c, side, WALL_T + 0.41), 0.46) : { x: cx, z: cz, ry: 0 };
         addBox(group, propMat(0x991b1b, 0x7f1d1d, 0.3), 0.92, 1.8, 0.8, f.x, 0.9, f.z, f.ry);
         solids.push({ cx: f.x, cz: f.z, hx: 0.46, hz: 0.46 });
+        interactAt = { x: f.x + Math.sin(f.ry) * 0.4, z: f.z + Math.cos(f.ry) * 0.4 };
       } else if (p === "vending") {
         const side = firstWall(c);
-        const f = side ? wallFrame(c, side, WALL_T + VENDING_BACK + 0.03) : { x: cx, z: cz, ry: 0 };
+        const f = side
+          ? slideToCorner(c, side, wallFrame(c, side, WALL_T + VENDING_BACK + 0.01), VENDING_HALF_W)
+          : { x: cx, z: cz, ry: 0 };
         const anchor = new THREE.Group();
         anchor.position.set(f.x, 0, f.z);
         anchor.rotation.y = f.ry;
@@ -290,6 +351,7 @@ export function createWorld({ container, cellSize }) {
         solids.push({
           cx: f.x + Math.sin(f.ry) * off, cz: f.z + Math.cos(f.ry) * off, hx, hz,
         });
+        interactAt = { x: f.x + Math.sin(f.ry) * VENDING_FRONT, z: f.z + Math.cos(f.ry) * VENDING_FRONT }; // 正面パネル
       } else if (p === "pillar") {
         addBox(group, m.wall, 0.68, wh, 0.68, cx, wh / 2, cz);
         solids.push({ cx, cz, hx: 0.34, hz: 0.34 });
@@ -297,6 +359,7 @@ export function createWorld({ container, cellSize }) {
         addBox(group, propMat(0x2a1640), 0.75, 1.9, 0.7, cx, 0.95, cz);
         addBox(group, propMat(0x000000, 0x5eead4, 1.2), 0.55, 0.42, 0.02, cx, 1.42, cz + 0.36);
         solids.push({ cx, cz, hx: 0.375, hz: 0.35 });
+        interactAt = { x: cx, z: cz + 0.35 };
       } else if (p === "escape_gate") {
         addBox(group, propMat(0x0b3d1f, 0x22c55e, 1.4), 1.2, 2.3, 0.15, cx, 1.15, cz);
       } else if (p === "pool_float") {
@@ -323,9 +386,13 @@ export function createWorld({ container, cellSize }) {
         addBox(group, propMat(0x1e293b, 0x93c5fd, 0.5), 1.2, 1.0, 0.06, cx, 2.0, cz);
       } else {
         // 壁掛け系：最初に見つかった壁に貼る
+        const FACE_PROPS = {
+          window_ruin: { mat: windowMat, border: 0.07 },
+          painting:    { mat: paintingMat, border: 0.08 },
+        };
         const WALL_PROPS = {
-          window_ruin:  { w: 1.6, h: 1.1, y: 1.75, mat: propMat(0x0f172a, 0x334155, 0.6) },
-          painting:     { w: 0.9, h: 1.1, y: 1.75, mat: propMat(0x5b3a1e) },
+          window_ruin:  { w: 1.6, h: 1.1, y: 1.75, mat: propMat(0x1f2937) },   // 窓枠
+          painting:     { w: 0.9, h: 1.1, y: 1.75, mat: propMat(0x5b3a1e) },   // 額縁
           house_porch:  { w: 1.2, h: 2.2, y: 1.1,  mat: propMat(0x7c4a24, 0xf59e0b, 0.25) },
           bookshelf:    { w: 2.6, h: 2.4, y: 1.2,  mat: propMat(0x4a2c17) },
           reading_desk: { w: 2.6, h: 2.4, y: 1.2,  mat: propMat(0x4a2c17) },
@@ -337,13 +404,24 @@ export function createWorld({ container, cellSize }) {
         if (side) {
           const f = wallFrame(c, side, WALL_T + 0.03);
           addBox(group, spec.mat, spec.w, spec.h, 0.06, f.x, spec.y, f.z, f.ry);
+          const face = FACE_PROPS[p];
+          if (face) {
+            // 額縁（箱）の手前 1cm に絵・景色の面を貼る（壁・額縁と同一平面にしない）
+            const g = wallFrame(c, side, WALL_T + 0.07);
+            const pl = new THREE.Mesh(unitPlane, face.mat);
+            pl.scale.set(spec.w - face.border * 2, spec.h - face.border * 2, 1);
+            pl.position.set(g.x, spec.y, g.z);
+            pl.rotation.y = g.ry;
+            group.add(pl);
+          }
+          if (p === "bookshelf" || p === "reading_desk") interactAt = { x: f.x + Math.sin(f.ry) * 0.3, z: f.z + Math.cos(f.ry) * 0.3 };
         }
         // それ以外（exit_sign / bench / diving_board など）は第2段階で GLB 化
       }
     }
 
     const merged = mergeStatic(group);
-    return { group, lights, solids, anchors, merged };
+    return { group, lights, solids, anchors, merged, interactAt };
   }
 
   // セル内の静的メッシュ（床・壁・天井・仮プロップ）をマテリアルごとに 1 つへ結合する。
@@ -396,6 +474,12 @@ export function createWorld({ container, cellSize }) {
     mounted.delete(key);
     solidsByCell.delete(key);
     lightsDirty = true;
+  }
+
+  // [E] インタラクトの反応位置（px）。未展開のセルは null
+  function interactPoint(key) {
+    const at = mounted.get(key)?.interactAt;
+    return at ? { x: at.x / PX, z: at.z / PX } : null;
   }
 
   // プレイヤー（半径 PLAYER_R）がプロップに食い込むか（px 座標で受け取る）
@@ -531,5 +615,5 @@ export function createWorld({ container, cellSize }) {
     debugSince = now;
   }
 
-  return { mountCell, unmountCell, blocked, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer } };
+  return { mountCell, unmountCell, blocked, interactPoint, setCamera, setBiome, setFlashlight, setDogMode, setEntity, render, three: { scene, camera, renderer } };
 }
