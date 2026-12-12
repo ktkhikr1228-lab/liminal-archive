@@ -9,8 +9,18 @@ require_once __DIR__ . '/api_client.php';
  * サーバー側で取得・キャッシュして返す。取得元は images.metmuseum.org のみに限定する。
  */
 $url = (string)($_GET['u'] ?? '');
-$host = (string)(parse_url($url, PHP_URL_HOST) ?? '');
-if (!is_safe_https_url($url) || $host !== 'images.metmuseum.org') {
+$parts = is_safe_https_url($url) ? parse_url($url) : false;
+// 任意 URL のプロキシにならないよう、https://images.metmuseum.org/CRDImages/... の画像だけを許可する
+// （ユーザー情報・ポート指定・クエリ・フラグメント付きは拒否。curl と parse_url の解釈差を突く URL を通さない）
+if (
+    !is_array($parts)
+    || ($parts['scheme'] ?? '') !== 'https'
+    || ($parts['host'] ?? '') !== 'images.metmuseum.org'
+    || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])
+    || isset($parts['query']) || isset($parts['fragment'])
+    || !preg_match('#^/CRDImages/[A-Za-z0-9_./-]+\.(jpe?g|png|webp)$#i', (string)($parts['path'] ?? ''))
+    || str_contains((string)$parts['path'], '..')
+) {
     http_response_code(400);
     exit;
 }
@@ -26,6 +36,8 @@ if (!is_file($cacheFile)) {
         CURLOPT_CONNECTTIMEOUT => 2,
         CURLOPT_TIMEOUT        => 6,
         CURLOPT_USERAGENT      => API_USER_AGENT,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+        CURLOPT_MAXFILESIZE    => $maxBytes,
     ]);
     $body = curl_exec($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -37,7 +49,10 @@ if (!is_file($cacheFile)) {
     if (!is_dir(CACHE_DIR)) {
         @mkdir(CACHE_DIR, 0775, true);
     }
-    @file_put_contents($cacheFile, $body);
+    // キャッシュは最大 32 枚まで（大量の別 URL でディスクを埋められないように）
+    if (count(glob(CACHE_DIR . '/art_*.img') ?: []) < 32) {
+        @file_put_contents($cacheFile, $body);
+    }
 } else {
     $body = (string)file_get_contents($cacheFile);
 }

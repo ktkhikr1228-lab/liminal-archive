@@ -7,6 +7,8 @@
  * - 開始の部屋の "vending" プロップ（セル -1,-1）に assets/models/test_vending.glb を 1 台配置（当たり判定あり）
  *   自販機は壁際かつ部屋の隅に寄せ、通路側に余裕を持たせる
  * - 額縁絵画は Met Museum の画像（api_art.php で同一オリジン化）をテクスチャに貼る
+ * - ロビー（Level 0）はクリーンな写真寄り：実写 PBR 4 マップ（assets/textures/lobby/）、ワールド座標 UV、
+ *   頂点カラーの擬似 AO（壁の床際・天井際、床・天井の壁際）、巾木、自販機・筐体の接地影
  *   他のセルの自販機は第1段階では仮の箱（第2段階で GLB 化）
  *
  * 座標系：app.js は CSS 時代の px 単位（1px = 1cm、y は下向き、床 y=+160px）。
@@ -20,8 +22,8 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 const PX = 0.01;           // app.js の px → m
 const EYE_H = 1.6;         // 目の高さ（CSS の floorY=160px）
 const WALL_T = 0.12;       // 壁の厚み（各セルの内側に張る）
-const FOV_PX = 580;        // CSS の --fov（perspective）
-const FOV_ZOOM_PX = 960;   // 右クリック VHS ズーム時
+const FOV_DEG = 62;        // 縦画角。広すぎない建築写真寄り
+const FOV_ZOOM_DEG = 40;   // 右クリック ズーム時（旧 CSS perspective 580px → 960px と同じ倍率）
 const MAX_LIGHTS = 6;      // 実ライトにする天井照明の数
 // 描画距離：app.js の VIEW_RADIUS（13×13 セル）の端は最短でも 6×3.4 ≒ 20.4m 先。
 // 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
@@ -31,7 +33,8 @@ const GLB_VENDING_CELL = "-1,-1"; // maze.php が開始の部屋に必ず置く�
 
 // バイオーム別の色（style.css の配色を踏襲）
 const BIOMES = {
-  lobby:     { floor: 0x6b5f33, wall: 0xb3a560, ceil: 0x8a7e4c, light: 0xfffbe0, fog: 0x2e2914 },
+  // ロビーは PBR の color マップへの乗算色。蛍光灯は約 4200K（わずかに黄緑寄りの暖白）、霧は暗めのベージュグレー
+  lobby:     { floor: 0xc9b07a, wall: 0xfff4cc, ceil: 0xeee6cc, light: 0xf7e8c0, fog: 0x5e5749, pbr: true },
   poolrooms: { floor: 0x0284c7, wall: 0xbae6fd, ceil: 0xcfeff5, light: 0xecfeff, fog: 0x5aa6b8 },
   suburbia:  { floor: 0x3f3b33, wall: 0xbfb5a2, ceil: 0x4a443c, light: 0xffd9a0, fog: 0x2a2520 },
   mall:      { floor: 0x2d2133, wall: 0x56375e, ceil: 0x2a1f30, light: 0xf5e1ff, fog: 0x1c1420 },
@@ -112,6 +115,40 @@ const ruinWindowTex = () => canvasTexture(512, 352, (g, w, h) => {
   g.fillRect(w / 2 - 6, 0, 12, h); g.fillRect(0, h / 2 - 6, w, 12);
 }, 1, 1, 4);
 
+// ---- 実写 PBR（ロビー）。color だけ sRGB、normal / roughness / ao はリニア ----
+const PBR_BASE = "assets/textures/lobby/";
+function loadPbr(loader, part, aniso) {
+  const load = (name, srgb) => {
+    const t = loader.load(`${PBR_BASE}${part}/${name}.jpg`);
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = aniso;
+    return t;
+  };
+  const aoMap = load("ao", false);
+  aoMap.channel = 1; // aoMap は uv1 を使う（mergeStatic で uv をコピーして用意する）
+  return { map: load("color", true), normalMap: load("normal", false), roughnessMap: load("roughness", false), aoMap };
+}
+// ワールド座標で UV を張るときの 1 リピートの大きさ（m）
+const TILE_WALL = 1.6;
+// 床・天井はセル 3.4m あたりの枚数（整数なのでセル境界で模様が揃う）。
+// 天井テクスチャは 6×6 枚のボードなので 1 枚/セル → ボード 1 枚 ≒ 57cm（実際のオフィス天井と同程度）
+const CELL_DIV_FLOOR = 3, CELL_DIV_CEIL = 1;
+
+// 接地影（中心が濃く外へぼける黒の円）
+const blobShadowTex = () => {
+  const t = canvasTexture(128, 128, (g, w, h) => {
+    const r = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    r.addColorStop(0, "rgba(0,0,0,0.62)"); r.addColorStop(0.55, "rgba(0,0,0,0.32)"); r.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = r; g.fillRect(0, 0, w, h);
+  }, 1, 1, 1);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+};
+
+// 擬似 AO 用の帯の幅（m）
+const AO_WALL_LO = 0.34, AO_WALL_HI = 0.28, AO_FLOOR = 0.42;
+
 export function createWorld({ container, cellSize, artUrl = "" }) {
   const CS = cellSize * PX;
 
@@ -120,7 +157,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 0.92; // 白飛びさせない写真寄り
   renderer.domElement.className = "three-canvas";
   container.appendChild(renderer.domElement);
 
@@ -131,13 +168,15 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   // 環境マップ（金属・ガラスの映り込み用。部屋全体のベースの明るさにもなる）
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.35;
+  scene.environmentIntensity = 0.3;
   pmrem.dispose();
 
-  const hemi = new THREE.HemisphereLight(0xfff4c8, 0x3a3216, 0.6);
+  // 間接光：天井側は蛍光灯の暖白、地面側はカーペットの照り返し（くすんだ黄土色）
+  const HEMI_SKY = 0xf1e7cc, HEMI_GROUND = 0x6e5a32, HEMI_LOBBY = 0.8;
+  const hemi = new THREE.HemisphereLight(HEMI_SKY, HEMI_GROUND, HEMI_LOBBY);
   scene.add(hemi);
 
-  const camera = new THREE.PerspectiveCamera(75, 1, 0.05, CAMERA_FAR);
+  const camera = new THREE.PerspectiveCamera(FOV_DEG, 1, 0.05, CAMERA_FAR);
   camera.rotation.order = "YXZ";
   scene.add(camera);
 
@@ -150,7 +189,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   // 天井照明の実ライト・プール
   const lightPool = [];
   for (let i = 0; i < MAX_LIGHTS; i++) {
-    const pl = new THREE.PointLight(0xfffbe0, 0, 9, 1.6);
+    const pl = new THREE.PointLight(BIOMES.lobby.light, 0, 9, 1.6);
     scene.add(pl);
     lightPool.push(pl);
   }
@@ -163,15 +202,48 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   const ceilMap = gridTex(5, 14, maxAniso);    // 0.68m 角の天井ボード
   const wallMap = stripeTex(maxAniso);
 
+  // ロビーの実写 PBR（読み込みは 1 回。12 枚・約 2.2MB）
+  const texLoader = new THREE.TextureLoader();
+  let lobbyPbr = null;
+  const pbrFor = () => lobbyPbr || (lobbyPbr = {
+    wall: loadPbr(texLoader, "wall", maxAniso),
+    floor: loadPbr(texLoader, "floor", maxAniso),
+    ceil: loadPbr(texLoader, "ceiling", maxAniso),
+  });
+
   const biomeMats = new Map();
   function matsFor(biome) {
     if (biomeMats.has(biome)) return biomeMats.get(biome);
     const b = BIOMES[biome] || BIOMES.lobby;
+    let floor, wall, ceil, header;
+    if (b.pbr) {
+      // UV はワールド座標（mergeStatic で張る）。roughness は roughnessMap にそのまま従う
+      const t = pbrFor();
+      const std = (color, maps, tile, extra = {}) => {
+        const mat = new THREE.MeshStandardMaterial({ color, ...maps, roughness: 1, metalness: 0, vertexColors: true, ...extra });
+        mat.userData.tile = tile;
+        return mat;
+      };
+      wall = std(b.wall, t.wall, TILE_WALL, { normalScale: new THREE.Vector2(0.8, 0.8) });
+      header = std(new THREE.Color(b.wall).multiplyScalar(0.82), t.wall, TILE_WALL);
+      floor = std(b.floor, t.floor, null, { normalScale: new THREE.Vector2(1.2, 1.2) });
+      ceil = std(b.ceil, t.ceil, null);
+      floor.userData.cellUV = "floor";
+      ceil.userData.cellUV = "ceil";
+      // 天井ボードの目地は roughness が低く（〜0.2）、蛍光灯の映り込みが筋状に光るので下限を設ける
+      ceil.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace("#include <roughnessmap_fragment>",
+          "#include <roughnessmap_fragment>\n\troughnessFactor = max(roughnessFactor, 0.6);");
+      };
+      ceil.customProgramCacheKey = () => "lobby-ceil-rough-min";
+    } else {
+      floor = new THREE.MeshStandardMaterial({ color: b.floor, map: floorMap, roughness: 0.95, vertexColors: true });
+      wall = new THREE.MeshStandardMaterial({ color: b.wall, map: wallMap, roughness: 0.9, vertexColors: true });
+      ceil = new THREE.MeshStandardMaterial({ color: b.ceil, map: ceilMap, roughness: 0.95, vertexColors: true });
+      header = new THREE.MeshStandardMaterial({ color: new THREE.Color(b.wall).multiplyScalar(0.6), roughness: 0.9 });
+    }
     const m = {
-      floor: new THREE.MeshStandardMaterial({ color: b.floor, map: floorMap, roughness: 0.95 }),
-      wall: new THREE.MeshStandardMaterial({ color: b.wall, map: wallMap, roughness: 0.9 }),
-      ceil: new THREE.MeshStandardMaterial({ color: b.ceil, map: ceilMap, roughness: 0.95 }),
-      header: new THREE.MeshStandardMaterial({ color: new THREE.Color(b.wall).multiplyScalar(0.6), roughness: 0.9 }),
+      floor, wall, ceil, header,
       light: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: 1.6 }),
       lightBad: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: 1.6 }),
     };
@@ -199,6 +271,9 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       old?.dispose();
     }, undefined, () => console.warn("[three_world] 絵画画像の読み込みに失敗。代わりの絵を表示します"));
   }
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: blobShadowTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
   const propMats = {};
   const propMat = (color, emissive = 0, ei = 0) => {
     const key = `${color}/${emissive}/${ei}`;
@@ -214,6 +289,63 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     mesh.rotation.y = ry;
     group.add(mesh);
     return mesh;
+  }
+
+  // 床際・天井際に頂点の段を入れた箱（擬似 AO の帯用）。底面 y=0。側面の v は高さに比例させて元の貼り方を保つ
+  function bandBox(w, h, d) {
+    const geo = new THREE.BoxGeometry(w, h, d, 1, 3, 1);
+    const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
+    const lo = Math.min(AO_WALL_LO, h * 0.3), hi = Math.min(AO_WALL_HI, h * 0.3);
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.round((pos.getY(i) / h + 0.5) * 3); // 0..3 の段
+      const y = [0, lo, h - hi, h][t];
+      pos.setY(i, y);
+      if (Math.abs(nor.getY(i)) < 0.5) uv.setY(i, y / h);
+    }
+    return geo;
+  }
+  function addBand(group, mat, w, h, d, x, z, ao) {
+    const mesh = new THREE.Mesh(bandBox(w, h, d), mat);
+    mesh.position.set(x, 0, z);
+    mesh.userData.ao = ao;
+    group.add(mesh);
+    return mesh;
+  }
+  // 床・天井用：外周から AO_FLOOR の位置に段を入れた 3×3 分割の平面（単位サイズ。uv は位置どおり）
+  const bandPlane = (() => {
+    const geo = new THREE.PlaneGeometry(1, 1, 3, 3);
+    const pos = geo.attributes.position, uv = geo.attributes.uv;
+    const inner = 0.5 - AO_FLOOR / CS;
+    const remap = (v) => (Math.abs(Math.abs(v) - 1 / 6) < 1e-4 ? Math.sign(v) * inner : v);
+    for (let i = 0; i < pos.count; i++) {
+      pos.setXY(i, remap(pos.getX(i)), remap(pos.getY(i)));
+      uv.setXY(i, pos.getX(i) + 0.5, pos.getY(i) + 0.5);
+    }
+    return geo;
+  })();
+  // 擬似 AO（頂点カラー）：壁は床際 0.6 → 帯の上で 1、天井際 0.8
+  const aoWall = (x, y, z, h) => (y < 1e-3 ? 0.6 : y > h - 1e-3 ? 0.8 : 1);
+  // 床・天井は壁のある辺に近い頂点ほど暗く
+  function aoEdges(c, edgeDark) {
+    const x0 = c.gx * CS, z0 = c.gz * CS;
+    return (x, y, z) => {
+      const e = 1e-3;
+      const near = (c.walls.N && z - z0 < e) || (c.walls.S && z0 + CS - z < e) ||
+                   (c.walls.W && x - x0 < e) || (c.walls.E && x0 + CS - x < e);
+      return near ? edgeDark : 1;
+    };
+  }
+  // 巾木（高さ 9cm・厚み 1.5cm）：壁と同じマテリアルで頂点カラーを焦げ茶寄りにし、draw call を増やさない
+  const BASEBOARD_H = 0.09, BASEBOARD_T = 0.015, BASEBOARD_TINT = [0.5, 0.43, 0.33];
+  const aoBaseboard = (x, y) => (y > BASEBOARD_H - 1e-3 ? BASEBOARD_TINT.map((v) => v * 1.12) : BASEBOARD_TINT.map((v) => v * 0.8));
+  // 接地影（足元に 1 枚）
+  function addShadow(group, w, d, x, z, ry = 0) {
+    const sh = new THREE.Mesh(unitPlane, shadowMat);
+    sh.rotation.set(-Math.PI / 2, ry, 0, "YXZ"); // 寝かせてから向きを合わせる
+    sh.scale.set(w, d, 1);
+    sh.position.set(x, 0.004, z);
+    sh.userData.keepUV = true;
+    group.add(sh);
   }
 
   // 壁の内側（セル中心側）の位置と、壁から部屋へ向く回転
@@ -282,19 +414,27 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     const anchors = [];
     let interactAt = null;   // [E] の反応位置（プロップの正面）。null ならセル中心
 
+    // セルごとの UV 回転（90° 単位）とオフセット：同じ模様の連続感を抑える
+    const hc = (Math.imul(c.gx, 73856093) ^ Math.imul(c.gz, 19349663)) >>> 0;
+    const cellUV = { cx, cz, rot: hc % 4, off: ((hc >>> 4) % 97) / 97 };
+
     // 床
-    const floor = new THREE.Mesh(unitPlane, m.floor);
+    const floor = new THREE.Mesh(bandPlane, m.floor);
     floor.rotation.x = -Math.PI / 2;
     floor.scale.set(CS, CS, 1);
     floor.position.set(cx, 0, cz);
+    floor.userData.ao = aoEdges(c, 0.72);
+    floor.userData.cellUV = cellUV;
     group.add(floor);
 
     // 天井＋照明パネル（屋外は天井なし）
     if (!c.outdoor) {
-      const ceil = new THREE.Mesh(unitPlane, m.ceil);
+      const ceil = new THREE.Mesh(bandPlane, m.ceil);
       ceil.rotation.x = Math.PI / 2;
       ceil.scale.set(CS, CS, 1);
       ceil.position.set(cx, wh, cz);
+      ceil.userData.ao = aoEdges(c, 0.8);
+      ceil.userData.cellUV = cellUV;
       group.add(ceil);
       if ((c.gx + c.gz) % 2 === 0) {
         addBox(group, c.lightBad ? m.lightBad : m.light, 1.15, 0.04, 0.48, cx, wh - 0.02, cz);
@@ -312,11 +452,21 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       group.add(water);
     }
 
-    // 壁（セルの内側に厚み WALL_T で張る → 隣接セルの壁と重ならない）
-    if (c.walls.N) addBox(group, m.wall, CS, wh, WALL_T, cx, wh / 2, z0 + WALL_T / 2);
-    if (c.walls.S) addBox(group, m.wall, CS, wh, WALL_T, cx, wh / 2, z0 + CS - WALL_T / 2);
-    if (c.walls.W) addBox(group, m.wall, WALL_T, wh, CS, x0 + WALL_T / 2, wh / 2, cz);
-    if (c.walls.E) addBox(group, m.wall, WALL_T, wh, CS, x0 + CS - WALL_T / 2, wh / 2, cz);
+    // 壁（セルの内側に厚み WALL_T で張る → 隣接セルの壁と重ならない）。床際・天井際に擬似 AO の帯
+    const aoW = (x, y, z) => aoWall(x, y, z, wh);
+    if (c.walls.N) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + WALL_T / 2, aoW);
+    if (c.walls.S) addBand(group, m.wall, CS, wh, WALL_T, cx, z0 + CS - WALL_T / 2, aoW);
+    if (c.walls.W) addBand(group, m.wall, WALL_T, wh, CS, x0 + WALL_T / 2, cz, aoW);
+    if (c.walls.E) addBand(group, m.wall, WALL_T, wh, CS, x0 + CS - WALL_T / 2, cz, aoW);
+    // 巾木（屋内のみ）
+    if (!c.outdoor) {
+      const bt = WALL_T + BASEBOARD_T, by = BASEBOARD_H / 2;
+      const bb = (w, d, x, z) => { addBox(group, m.wall, w, BASEBOARD_H, d, x, by, z).userData.ao = aoBaseboard; };
+      if (c.walls.N) bb(CS, bt, cx, z0 + bt / 2);
+      if (c.walls.S) bb(CS, bt, cx, z0 + CS - bt / 2);
+      if (c.walls.W) bb(bt, CS, x0 + bt / 2, cz);
+      if (c.walls.E) bb(bt, CS, x0 + CS - bt / 2, cz);
+    }
 
     // 部屋⇔廊下の境目の垂れ壁
     if (c.isDoorway && !c.outdoor) {
@@ -331,6 +481,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         const side = firstWall(c);
         const f = side ? slideToCorner(c, side, wallFrame(c, side, WALL_T + 0.41), 0.46) : { x: cx, z: cz, ry: 0 };
         addBox(group, propMat(0x991b1b, 0x7f1d1d, 0.3), 0.92, 1.8, 0.8, f.x, 0.9, f.z, f.ry);
+        addShadow(group, 1.3, 1.15, f.x, f.z, f.ry);
         solids.push({ cx: f.x, cz: f.z, hx: 0.46, hz: 0.46 });
         interactAt = { x: f.x + Math.sin(f.ry) * 0.4, z: f.z + Math.cos(f.ry) * 0.4 };
       } else if (p === "vending") {
@@ -343,6 +494,9 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         anchor.rotation.y = f.ry;
         group.add(anchor);
         anchors.push(anchor);
+        // 接地影（本体の中心は正面方向へ (FRONT-BACK)/2 ずれている）
+        const so = (VENDING_FRONT - VENDING_BACK) / 2;
+        addShadow(group, 1.3, 1.2, f.x + Math.sin(f.ry) * so, f.z + Math.cos(f.ry) * so, f.ry);
         // 当たり判定（向きに合わせた AABB）
         const along = Math.abs(Math.sin(f.ry)) > 0.5; // 正面が ±X 向き
         const hx = along ? (VENDING_BACK + VENDING_FRONT) / 2 : VENDING_HALF_W;
@@ -353,11 +507,12 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
         });
         interactAt = { x: f.x + Math.sin(f.ry) * VENDING_FRONT, z: f.z + Math.cos(f.ry) * VENDING_FRONT }; // 正面パネル
       } else if (p === "pillar") {
-        addBox(group, m.wall, 0.68, wh, 0.68, cx, wh / 2, cz);
+        addBand(group, m.wall, 0.68, wh, 0.68, cx, cz, aoW);
         solids.push({ cx, cz, hx: 0.34, hz: 0.34 });
       } else if (p === "arcade") {
         addBox(group, propMat(0x2a1640), 0.75, 1.9, 0.7, cx, 0.95, cz);
         addBox(group, propMat(0x000000, 0x5eead4, 1.2), 0.55, 0.42, 0.02, cx, 1.42, cz + 0.36);
+        addShadow(group, 1.15, 1.1, cx, cz);
         solids.push({ cx, cz, hx: 0.375, hz: 0.35 });
         interactAt = { x: cx, z: cz + 0.35 };
       } else if (p === "escape_gate") {
@@ -432,6 +587,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       if (!child.isMesh) continue;
       child.updateMatrix();
       const geo = child.geometry.clone().applyMatrix4(child.matrix);
+      prepareAttributes(geo, child);
       if (!buckets.has(child.material)) buckets.set(child.material, { geos: [], meshes: [] });
       const b = buckets.get(child.material);
       b.geos.push(geo);
@@ -444,7 +600,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       if (geo !== b.geos[0]) b.geos.forEach((g) => g.dispose());
       for (const m of b.meshes) {
         group.remove(m);
-        if (m.geometry !== unitBox && m.geometry !== unitPlane) m.geometry.dispose(); // セル専用の円錐・トーラス
+        if (m.geometry !== unitBox && m.geometry !== unitPlane && m.geometry !== bandPlane) m.geometry.dispose(); // セル専用（帯付きの箱・円錐など）
       }
       const mesh = new THREE.Mesh(geo, material);
       if (material.transparent) mesh.renderOrder = 1;
@@ -452,6 +608,46 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       created.push(geo);
     }
     return created;
+  }
+
+  // 結合前にワールド座標で UV・uv1・頂点カラー（擬似 AO）を揃える。
+  // mergeGeometries は全ジオメトリの属性が同じ必要があるので、uv1 と color は全メッシュに付ける
+  function prepareAttributes(geo, mesh) {
+    const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
+    const mat = mesh.material;
+    if (!mesh.userData.keepUV && mat.userData.tile) {
+      // 箱投影：法線の主軸で面を決め、メートル単位で貼る（セルをまたいでも模様が連続する）
+      const t = mat.userData.tile;
+      for (let i = 0; i < pos.count; i++) {
+        const ax = Math.abs(nor.getX(i)), ay = Math.abs(nor.getY(i)), az = Math.abs(nor.getZ(i));
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (ay >= ax && ay >= az) uv.setXY(i, x / t, z / t);
+        else if (ax >= az) uv.setXY(i, z / t, y / t);
+        else uv.setXY(i, x / t, y / t);
+      }
+    } else if (mat.userData.cellUV && mesh.userData.cellUV) {
+      // 床・天井：セル 3.4m に 3 枚。セル中心まわりに 90° 単位で回転（格子は崩れない）。床はさらにずらす
+      const { cx, cz, rot, off } = mesh.userData.cellUV;
+      const div = mat.userData.cellUV === "floor" ? CELL_DIV_FLOOR : CELL_DIV_CEIL;
+      const n = div / CS;
+      const shift = mat.userData.cellUV === "floor" ? off : 0;
+      for (let i = 0; i < pos.count; i++) {
+        let u = (pos.getX(i) - cx) * n, v = (pos.getZ(i) - cz) * n;
+        for (let r = 0; r < rot; r++) [u, v] = [-v, u];
+        uv.setXY(i, u + div / 2 + shift, v + div / 2 + shift);
+      }
+    }
+    geo.setAttribute("uv1", uv.clone());
+    const col = new Float32Array(pos.count * 3).fill(1);
+    const ao = mesh.userData.ao;
+    if (ao) {
+      for (let i = 0; i < pos.count; i++) {
+        const k = ao(pos.getX(i), pos.getY(i), pos.getZ(i));
+        if (Array.isArray(k)) col.set(k, i * 3);
+        else col.fill(k, i * 3, i * 3 + 3);
+      }
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
   }
 
   function mountCell(c) {
@@ -502,7 +698,6 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
   let lastLightCell = "";
   let dogMode = false;
   let currentBiome = "lobby";
-  let fovPx = FOV_PX;
 
   function setCamera(xPx, zPx, yawDeg, pitchDeg, bobPx) {
     camera.position.set(xPx * PX, EYE_H + bobPx * PX, zPx * PX);
@@ -520,7 +715,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     // 屋外は背景を透明にして、CSS の空（.sky-backdrop）を透かす
     scene.background = b.outdoor ? null : new THREE.Color(b.fog);
     scene.fog.near = b.outdoor ? FOG_NEAR + 2 : FOG_NEAR;
-    hemi.intensity = currentBiome === "dreamcore" ? 1.6 : b.outdoor ? 0.25 : 0.6;
+    hemi.intensity = currentBiome === "dreamcore" ? 1.6 : b.outdoor ? 0.25 : b.pbr ? HEMI_LOBBY : 0.6;
   }
 
   function setFlashlight(on) { flashlight.visible = on; }
@@ -565,7 +760,7 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
     });
   }
 
-  // ---- リサイズ（CSS の perspective と同じ縦画角に合わせる） ----
+  // ---- リサイズ ----
   function resize() {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -587,11 +782,9 @@ export function createWorld({ container, cellSize, artUrl = "" }) {
       if (L) pl.intensity = 4.5 * (L.bad ? flick : 1);
     });
 
-    // 右クリック VHS ズーム（CSS の perspective 切替と同じ比率で画角を変える）
-    const target = document.body.classList.contains("is-zooming") ? FOV_ZOOM_PX : FOV_PX;
-    fovPx += (target - fovPx) * 0.2;
-    const h = container.clientHeight || window.innerHeight;
-    const fov = THREE.MathUtils.radToDeg(2 * Math.atan(h / 2 / fovPx));
+    // 右クリック ズーム（縦画角を滑らかに切り替える）
+    const target = document.body.classList.contains("is-zooming") ? FOV_ZOOM_DEG : FOV_DEG;
+    const fov = camera.fov + (target - camera.fov) * 0.2;
     if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
     renderer.render(scene, camera);
