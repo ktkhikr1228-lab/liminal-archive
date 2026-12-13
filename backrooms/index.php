@@ -21,6 +21,8 @@ $bootData = [
     'isRealDay' => $isRealDay,
     'cells'     => $initialCells,
     'ctx'       => $ctx,
+    // assets/models/ にある GLB の一覧（three_world.js は一覧にあるものだけ読み、無ければ手続き家具に切り替える）
+    'models'    => array_values(array_map('basename', glob(__DIR__ . '/assets/models/*.glb') ?: [])),
 ];
 $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
 
@@ -50,17 +52,18 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
 </head>
 <body data-biome="lobby" data-sky="<?= h((string)$ctx['weather']['sky']) ?>" data-mode="normal" class="in-opening" style="<?= $inlineVars ?>">
 
-  <!-- 0. オープニング：背後は Three.js のロビーをそのまま描画（ゆっくり漂うライブカメラ）。
-       「扉を開けて中へ入る」でカメラがプレイヤーの視点まで滑らかに移り、そのまま操作開始 -->
-  <section class="opening-stage" id="opening-stage" aria-label="オープニング：ロビーの入口">
+  <!-- 0. オープニング：背後は Three.js の地下倉庫（閉店後のスーパー）をそのまま描画。
+       ボタンを押すとカメラがプレイヤーの視点へ滑らかに移り、暗転なしでそのまま操作開始 -->
+  <section class="opening-stage" id="opening-stage" aria-label="オープニング：閉店後のスーパー地下倉庫">
     <div class="opening-ui" id="opening-ui">
       <h2 class="op-title">LIMINAL ARCHIVE</h2>
-      <div class="op-loc">LEVEL 0 // THE LOBBY // 標高 <?= h((string)$ctx['elevation']['elevation']) ?>m 地下</div>
-      <p class="op-caption" id="op-caption">非常階段の鉄扉の隙間から、黄ばんだ空間と蛍光灯の低い唸りが漏れている……。</p>
+      <div class="op-loc">閉店後のスーパー / 地下倉庫 — 23:41</div>
+      <p class="op-caption" id="op-caption">閉店作業の途中、店長に「地下倉庫から変な音がするから、ちょっと見てきてくれ」と頼まれた。<br>
+        懐中電灯を手に階段を降りると、奥の重い鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる……。</p>
       <div class="op-btns">
-        <button type="button" class="btn-main" id="btn-open-door">🚪 扉を開けて中へ入る</button>
-        <button type="button" class="btn-sub" id="btn-skip-op">スキップ</button>
+        <button type="button" class="btn-main" id="btn-open-door">倉庫の奥を見に行く</button>
       </div>
+      <p class="op-hint">WASD 移動 / Shift 走る / E 調べる / F 懐中電灯 / ESC 一時停止</p>
     </div>
   </section>
 
@@ -77,69 +80,38 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
   <div class="danger-pulse" id="danger-pulse" aria-hidden="true"></div>
   <div class="scanlines" aria-hidden="true"></div>
   <div class="vignette" aria-hidden="true"></div>
-  <div class="crosshair" aria-hidden="true">+</div>
-
-  <!-- 文字化けテキスト用レイヤー（右下の隅。クリック・Pointer Lock を妨げない） -->
-  <div class="glitch-toast" id="glitch-toast" aria-live="polite"></div>
-  <!-- 開始直後に数秒だけ出す目標 -->
-  <div class="objective-toast" id="objective-toast" aria-live="polite">目標：出口を探し、空間の記録を集める</div>
-  <!-- インタラクト案内 -->
+  <!-- 疲れたときだけ、画面の隅がごくわずかに暗く脈打つ（スタミナの代わり） -->
+  <div class="fatigue" id="fatigue" aria-hidden="true"></div>
+  <!-- プレイ中に出す UI は中央の小さな点と [E] の案内だけ -->
+  <div class="crosshair" aria-hidden="true"></div>
   <div class="interact-prompt hidden" id="interact-prompt"></div>
 
-  <!-- 上部 VHS HUD -->
-  <header class="vhs-hud">
-    <span class="rec">● REC</span>
-    <span class="cam" id="biome-hud">黄ばんだ廊下 / ロビー</span>
-    <span class="clock" id="vhs-clock"><?= h((string)$ctx['loadedAt']) ?></span>
-    <span class="depth-hud" id="depth-hud">LEVEL 0 / DEPTH: 0m (標高 <?= h((string)$ctx['elevation']['elevation']) ?>m)</span>
-  </header>
-
-  <!-- 左上：観測レポート＆API ステータス（折りたたみ可） -->
-  <aside class="hud-panel" id="hud-panel">
-    <div class="terminal-top">
-      <span class="badge" id="hud-stability">STABILITY <?= h((string)$ctx['geo']['stability']) ?>% (Kp <?= h((string)$ctx['geo']['kp']) ?>)</span>
-      <span class="meta-inline">天気: <?= h((string)$ctx['weather']['label']) ?> / 月: <?= h((string)$ctx['moon']['phase']) ?></span>
-      <button type="button" class="btn-mini" id="btn-toggle-hud">隠す</button>
-    </div>
-    <div class="hud-body">
-      <h1 class="level-title"><?= h((string)$ctx['entry']['title']) ?></h1>
-      <p class="report-text"><?= nl2br(h((string)$ctx['entry']['extract'])) ?></p>
-      <div class="api-pills">
-        <span><?= h((string)$ctx['entry']['source']) ?></span>
-        <span><?= h((string)$ctx['weather']['source']) ?></span>
-        <span><?= h((string)$ctx['moon']['source']) ?></span>
-        <span><?= h((string)$ctx['geo']['source']) ?></span>
-        <span><?= h((string)$ctx['water']['source']) ?></span>
-        <span><?= h((string)$ctx['art']['source']) ?></span>
-        <span>Art Institute of Chicago API</span>
-        <span><?= h((string)$ctx['dog']['source']) ?></span>
-        <span><?= h((string)$ctx['elevation']['source']) ?></span>
+  <!-- 一時停止メニュー（ESC / マウスのロック解除で開く） -->
+  <div class="pause-menu hidden" id="pause-menu" role="dialog" aria-modal="true" aria-label="一時停止">
+    <div class="pause-card">
+      <div class="pause-title">一時停止</div>
+      <div class="pause-main" id="pause-main">
+        <button type="button" class="pause-btn" id="btn-resume">探索に戻る</button>
+        <button type="button" class="pause-btn" id="btn-settings">設定</button>
+        <button type="button" class="pause-btn" id="btn-quit">探索を終える</button>
       </div>
-    </div>
-  </aside>
-
-  <!-- 右上：モード切替・装備・報告書ボタン（既定は「⚙ メニュー」1 つに折りたたむ） -->
-  <div class="quick-bar collapsed" id="quick-bar">
-    <button type="button" class="btn-chip btn-menu" id="btn-menu" aria-expanded="false" aria-controls="quick-items" title="メニュー（M）">⚙ メニュー</button>
-    <div class="quick-items" id="quick-items">
-    <button type="button" class="btn-chip" id="btn-mode">👁 通常モード</button>
-    <button type="button" class="btn-chip" id="btn-light">🔦 懐中電灯: ON (F)</button>
-    <button type="button" class="btn-chip" id="btn-audio">🔇 音: OFF</button>
-    <button type="button" class="btn-chip btn-report" id="btn-open-report">📋 調査報告書</button>
-    <label class="btn-chip sens-chip" title="マウス感度（ブラウザに保存）">
-      🖱 感度 <input type="range" id="sens-range" min="0.05" max="0.6" step="0.01" value="0.22"> <span id="sens-value">1.0x</span>
-    </label>
-    </div>
-  </div>
-
-  <!-- 左下：スタミナバー＆操作ガイド -->
-  <div class="bottom-bar">
-    <div class="stamina-wrap">
-      <span class="stamina-label">STAMINA (Shiftで走る)</span>
-      <div class="stamina-track"><div class="stamina-fill" id="stamina-fill"></div></div>
-    </div>
-    <div class="ctrl-hint">
-      クリック: マウス視点(ESC解除) / WASD: 移動 / Shift: 走る / F: 懐中電灯 / 右クリック: VHSズーム / E: 調べる / M: メニュー
+      <div class="pause-settings hidden" id="pause-settings">
+        <label class="set-row">マウス感度 <input type="range" id="set-sens" min="0.05" max="0.6" step="0.01"> <span id="set-sens-v"></span></label>
+        <label class="set-row">歩行の揺れ <input type="checkbox" id="set-bob"></label>
+        <label class="set-row">画質
+          <select id="set-quality">
+            <option value="auto">自動</option><option value="high">高</option><option value="light">軽量</option>
+          </select>
+        </label>
+        <label class="set-row">音量 <input type="range" id="set-volume" min="0" max="1" step="0.05"> <span id="set-volume-v"></span></label>
+        <label class="set-row">規制モード（敵を犬にする） <input type="checkbox" id="set-dog"></label>
+        <button type="button" class="pause-btn pause-back" id="btn-settings-back">戻る</button>
+      </div>
+      <div class="pause-credits">
+        <?= h((string)$ctx['entry']['source']) ?> · <?= h((string)$ctx['weather']['source']) ?> · <?= h((string)$ctx['moon']['source']) ?> ·
+        <?= h((string)$ctx['geo']['source']) ?> · <?= h((string)$ctx['water']['source']) ?> · <?= h((string)$ctx['art']['source']) ?> ·
+        <?= h((string)$ctx['dog']['source']) ?> · <?= h((string)$ctx['elevation']['source']) ?>
+      </div>
     </div>
   </div>
 
@@ -173,12 +145,11 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
   <div class="overlay-modal hidden" id="can-modal" role="dialog" aria-modal="true">
     <div class="can-card">
       <div class="can-visual">
-        <div class="can-label" id="can-label">LOADING...</div>
       </div>
       <div class="can-info">
-        <h3>謎の白い缶（取り出し口から落下）</h3>
-        <p class="can-meta">賞味期限: 1998.08.31 / 成分: 蛍光灯 60%・湿気 40%</p>
-        <p id="can-effect">飲むとスタミナが全回復するが、時計が 5 秒逆行する。</p>
+        <h3>冷たい白い缶</h3>
+        <p class="can-meta">全部「売切」のランプが点いているのに、なぜか取り出し口に落ちてきた。ラベルも文字も何もない。</p>
+        <p id="can-effect">よく冷えている。飲むと息切れが治まる。</p>
         <div class="modal-actions">
           <button type="button" class="btn-main" id="btn-drink-can">飲む</button>
           <button type="button" class="btn-sub" id="btn-close-can">置いていく</button>

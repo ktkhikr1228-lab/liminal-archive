@@ -1,10 +1,13 @@
 /**
  * 補助用 JS：
- * - スーパー地下 3D オープニング制御
+ * - オープニング：閉店後のスーパーの地下倉庫（3D）から暗転なしで操作開始 → 奥の鉄扉 [E] → Level 0。
+ *   踏み込むと背後で鉄扉が閉まり、見ていないうちにただの壁になる（戻れない）
  * - 無限チャンク（api_chunk.php）＋ 13×13 視界カリング描画
- * - WASD 歩行 / Shift ダッシュ（スタミナ） / F 懐中電灯 / 右クリック VHS ズーム / E インタラクト
+ * - プレイ中は HUD なし（中央の点と [E] の案内だけ）。ESC / ロック解除で一時停止メニュー（設定は localStorage）
+ * - WASD 歩行 / Shift ダッシュ（疲れると遅くなり、画面の隅がわずかに暗く脈打つ） / F 懐中電灯 / 右クリック ズーム / E 調べる
+ * - 扉の開閉・エレベーター（準備中：稼働音だけ）・くぐる壁穴（近づくと屈む）・無音の部屋
  * - 2.5〜3m 融合体 AI ＆ 規制モード（巨大犬）＋ 画面端赤/ピンク点滅
- * - 逆行する時計・文字化け API・自販機・図書館の本・アーケード筐体・調査報告書・Web Audio 環境音
+ * - 自販機（冷たい白い缶でスタミナ回復）・図書館の本・アーケード筐体・調査報告書・Web Audio 環境音
  */
 import { createWorld } from "./three_world.js";
 
@@ -18,7 +21,6 @@ import { createWorld } from "./three_world.js";
   const CELL_SIZE = boot.cellSize || 340;
   const SEED = boot.seed || 20261211;
   const IS_REAL_DAY = boot.isRealDay ? 1 : 0;
-  const BASE_ELEV = Number(boot.ctx?.elevation?.elevation ?? 14.2);
 
   // セルキャッシュ（key = "gx,gz"）
   const cellMap = new Map();
@@ -36,14 +38,23 @@ import { createWorld } from "./three_world.js";
   // カメラ＆プレイヤー状態
   let inOpening = true;
   let modalOpen = false;
+  // 開始位置：地下倉庫 (0,4) の手前。北（-z）の突き当たり (0,0) の北の辺に鉄扉
   let camX = CELL_SIZE * 0.5;
-  let camZ = CELL_SIZE * 0.5;
+  let camZ = CELL_SIZE * 4.35;
   let camYaw = 0;
   let camPitch = 0;
   let stepPhase = 0;
   let stamina = 100;
   let exhausted = false;
   let flashlightOn = true;
+  let paused = false;
+  let pausedAt = 0;
+  let bobAmp = 0;       // 歩いている間だけ 1 に近づく（止まると揺れが収まる）
+  let eyeDrop = 0;      // 低い壁穴の前で屈んだ量（m）
+  let fatigueLevel = 0;
+  // 鉄扉の状態（registerCells が最初に使うので、ここで宣言する）
+  let sealState = 0;   // 0：倉庫側 / 1：閉まった / 2：壁になった
+  let sealClosedAt = 0;
   let dogMode = false;
   let dragging = false;
   const keys = new Set();
@@ -51,7 +62,7 @@ import { createWorld } from "./three_world.js";
   // 統計（調査報告書用）
   const stats = {
     maxDepth: 0,
-    biomes: new Set(["黄ばんだ廊下 / ロビー"]),
+    biomes: new Set(),
     booksRead: 0,
     cansDrunk: 0,
     arcadesPlayed: 0,
@@ -88,19 +99,19 @@ import { createWorld } from "./three_world.js";
   const VENDING_MAX_CANS = 2;
   const vendingDispensed = new Map(); // セルキー → 出た本数
 
-  // マウス感度（度 / px）。localStorage に保存
-  const SENS_KEY = "liminal.mouseSens";
+  // 設定（マウス感度・歩行の揺れ・画質・音量）。localStorage に保存
+  const SETTINGS_KEY = "liminal.settings";
   const SENS_DEFAULT = 0.22;
-  let mouseSens = Number(localStorage.getItem(SENS_KEY)) || SENS_DEFAULT;
+  const settings = { sens: Number(localStorage.getItem("liminal.mouseSens")) || SENS_DEFAULT, bob: true, quality: "auto", volume: 0.6 };
+  try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")); } catch (e) {}
+  const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {} };
 
-  // 1. オープニング：Three.js のロビーをそのまま背景に、ゆっくり漂うカメラで見せる。
-  //    「扉を開けて中へ入る」でカメラをプレイヤーの視点まで滑らかに動かし（暗さから目が慣れる露出の変化付き）、そのまま操作開始
+  // 1. オープニング：地下倉庫（Three.js のライブ描画）をゆっくり漂うカメラで見せる。
+  //    ボタンでカメラをプレイヤーの視点まで滑らかに動かし（暗転なし）、そのまま操作開始
   const opStage = document.getElementById("opening-stage");
-  const opCaption = document.getElementById("op-caption");
-  // 開始セル (0,0) の後ろ寄りから北を見る（開始セルには筐体などの障害物が置かれない。隣のセルは置かれることがある）
-  const OPENING_POSE = { x: CELL_SIZE * 0.5, z: CELL_SIZE * 0.9, yaw: 0, pitch: 1.5 };
-  const ENTER_MS = 2200;
-  const OPENING_EXPOSURE = 0.55;
+  const OPENING_POSE = { x: CELL_SIZE * 0.64, z: CELL_SIZE * 4.8, yaw: -9, pitch: 3 };
+  const ENTER_MS = 1600;
+  const OPENING_EXPOSURE = 0.8;
   const openingT0 = performance.now();
   let openingPose = { ...OPENING_POSE };
   let entering = null; // { t0, from }
@@ -109,7 +120,7 @@ import { createWorld } from "./three_world.js";
       const k = Math.min(1, (now - entering.t0) / ENTER_MS);
       const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // ease-in-out
       const f = entering.from;
-      const bob = Math.sin(k * Math.PI * 4) * 5 * (1 - k); // 踏み出す足取り
+      const bob = settings.bob ? Math.sin(k * Math.PI * 4) * 3 * (1 - k) : 0; // 踏み出す足取り
       world.setCamera(f.x + (camX - f.x) * e, f.z + (camZ - f.z) * e, f.yaw + (camYaw - f.yaw) * e, f.pitch + (camPitch - f.pitch) * e, bob);
       world.setExposure(OPENING_EXPOSURE + (1 - OPENING_EXPOSURE) * e);
       if (k >= 1) finishOpening();
@@ -117,14 +128,14 @@ import { createWorld } from "./three_world.js";
     }
     const t = (now - openingT0) / 1000;
     openingPose = {
-      x: OPENING_POSE.x + Math.sin(t * 0.21) * 16,
-      z: OPENING_POSE.z - Math.min(t * 4, 60),
-      yaw: Math.sin(t * 0.13) * 7,
+      x: OPENING_POSE.x + Math.sin(t * 0.21) * 10,
+      z: OPENING_POSE.z - Math.min(t * 2, 20),
+      yaw: OPENING_POSE.yaw + Math.sin(t * 0.13) * 6,
       pitch: OPENING_POSE.pitch + Math.sin(t * 0.3) * 0.8,
     };
     world.setCamera(openingPose.x, openingPose.z, openingPose.yaw, openingPose.pitch, 0);
-    // 不安定な蛍光灯：たまに一瞬暗くなる
-    world.setExposure(OPENING_EXPOSURE * (Math.random() < 0.015 ? 0.55 : 1));
+    // 古い蛍光灯：たまに一瞬暗くなる
+    world.setExposure(OPENING_EXPOSURE * (Math.random() < 0.012 ? 0.6 : 1));
   }
 
   function finishOpening() {
@@ -133,52 +144,23 @@ import { createWorld } from "./three_world.js";
     entering = null;
     world.setExposure(1);
     applyCamera();
-    playStartedAt = performance.now();
     document.body.classList.remove("in-opening");
-    if (opStage) {
-      opStage.classList.add("fade-out");
-      setTimeout(() => opStage.classList.add("hidden"), 650);
-    }
-    showObjective();
-    // 左上の説明パネルは開始から数秒後（または最初に歩いたとき）に自動で折りたたむ
-    setTimeout(autoCollapseHud, 6000);
-  }
-
-  // 開始直後に 1 行だけ目標を出してフェードアウト
-  function showObjective() {
-    const el = document.getElementById("objective-toast");
-    if (!el) return;
-    setTimeout(() => el.classList.add("show"), 700);
-    setTimeout(() => el.classList.remove("show"), 5200);
-  }
-
-  // 説明パネルの折りたたみ（手動トグルを触った後は自動では動かさない）
-  const hudPanel = document.getElementById("hud-panel");
-  const btnToggleHud = document.getElementById("btn-toggle-hud");
-  let hudTouched = false;
-  function setHudCollapsed(collapsed) {
-    hudPanel?.classList.toggle("collapsed", collapsed);
-    if (btnToggleHud) btnToggleHud.textContent = collapsed ? "説明を表示" : "隠す";
-  }
-  function autoCollapseHud() {
-    if (hudTouched || inOpening) return;
-    hudTouched = true;
-    setHudCollapsed(true);
+    opStage?.classList.add("hidden");
   }
 
   document.getElementById("btn-open-door")?.addEventListener("click", () => {
     if (!inOpening || entering) return;
     entering = { t0: performance.now(), from: { ...openingPose } };
-    opStage?.classList.add("entering");
-    if (opCaption) opCaption.textContent = "一歩踏み込むと、背後で鉄扉が閉まる重い音がした。もう戻れない。";
+    opStage?.classList.add("fade-out");
+    startAudio();
+    lockPointer(); // クリック（ユーザー操作）の中で要求する。失敗してもドラッグで視点を動かせる
   });
-
-  document.getElementById("btn-skip-op")?.addEventListener("click", finishOpening);
 
   // 2. セル描画は Three.js レイヤー（three_world.js）に移行。ここではセルデータの登録とカリングのみ行う
   // 額縁絵画の画像は api_art.php 経由で同一オリジンにする（WebGL テクスチャは CORS なしの外部画像を使えない）
   const artSrc = boot.ctx?.art?.ok && boot.ctx.art.url ? `api_art.php?u=${encodeURIComponent(boot.ctx.art.url)}` : "";
-  const world = createWorld({ container: viewport, cellSize: CELL_SIZE, artUrl: artSrc });
+  const world = createWorld({ container: viewport, cellSize: CELL_SIZE, artUrl: artSrc, models: Array.isArray(boot.models) ? boot.models : null });
+  world.setQuality(settings.quality);
   // 額縁に掛ける名画の一覧（Art Institute of Chicago、だめなら Met）。届いた順に各額縁へ
   fetch("api_art.php?list=1")
     .then((r) => (r.ok ? r.json() : null))
@@ -189,11 +171,18 @@ import { createWorld } from "./three_world.js";
     world, cellMap,
     teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
     entity, canStand: (x, z) => canStand(x, z), lineOfSight: (...a) => lineOfSight(...a),
+    state: () => ({
+      inOpening, paused, modalOpen, sealState, camX, camZ, camYaw, stamina, exhausted, eyeDrop, fatigue: fatigueLevel,
+      interact: activeInteract?.kind || null, interactKey: activeInteractKey,
+      prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent,
+    }),
+    interact: () => triggerInteract(), setPaused: (p) => setPaused(p), keys,
+    setStamina(v) { stamina = v; exhausted = v <= 1; },
   };
 
   function registerCells(cells) {
     for (const c of cells || []) {
-      cellMap.set(`${c.gx},${c.gz}`, c);
+      cellMap.set(`${c.gx},${c.gz}`, sealPatch(c));
     }
   }
 
@@ -306,10 +295,34 @@ import { createWorld } from "./three_world.js";
     return VENDING_MAX_CANS - (vendingDispensed.get(key) || 0);
   }
   function interactLabel(it, key) {
-    if (it.kind !== "vending") return it.label;
-    return vendingLeft(key) > 0
-      ? "[E] 自販機のボタンを押す"
-      : "自販機：売切ランプが点いている（もう何も出てこない）";
+    if (it.kind === "vending") {
+      return vendingLeft(key) > 0 ? "[E] 売切ランプの点いたボタンを押す" : "……もう何も出てこない";
+    }
+    if (it.kind === "door" || it.kind === "door_fake") return world.isDoorOpen(key) ? "[E] 扉を閉める" : "[E] 扉を開ける";
+    if (it.kind === "steel_door") return world.isDoorOpen(key) ? "" : it.label;
+    return it.label;
+  }
+  // 一時的な一言（エレベーターなど）。[E] の案内の位置に数秒だけ出す
+  let promptMsg = "", promptMsgUntil = 0;
+  function flashPrompt(text, ms = 3800) {
+    promptMsg = text;
+    promptMsgUntil = performance.now() + ms;
+    applyCamera();
+  }
+
+  // 低い壁穴（crawl）に近づくと屈む量（m）。自分のセルの辺と、隣のセルが持つ向かいの辺を見る
+  function crawlDropTarget() {
+    const gx = Math.floor(camX / CELL_SIZE), gz = Math.floor(camZ / CELL_SIZE);
+    const lx = camX - gx * CELL_SIZE, lz = camZ - gz * CELL_SIZE;
+    const cell = cellMap.get(`${gx},${gz}`);
+    const sides = [["N", lz, lx, 0, -1, "S"], ["S", CELL_SIZE - lz, lx, 0, 1, "N"], ["W", lx, lz, -1, 0, "E"], ["E", CELL_SIZE - lx, lz, 1, 0, "W"]];
+    for (const [dir, d, along, dx, dz, opp] of sides) {
+      if (d > 100 || Math.abs(along - CELL_SIZE / 2) > 75) continue;
+      if (cell?.edges?.[dir] === "crawl" || cellMap.get(`${gx + dx},${gz + dz}`)?.edges?.[opp] === "crawl") {
+        return 0.7 * Math.min(1, Math.max(0, (100 - d) / 55));
+      }
+    }
+    return 0;
   }
 
   function applyCamera() {
@@ -317,8 +330,10 @@ import { createWorld } from "./three_world.js";
     root.style.setProperty("--cam-z", camZ.toFixed(1) + "px");
     root.style.setProperty("--cam-yaw", camYaw.toFixed(1) + "deg");
     root.style.setProperty("--cam-pitch", camPitch.toFixed(1) + "deg");
-    root.style.setProperty("--cam-bob", (Math.sin(stepPhase) * 6).toFixed(1) + "px");
-    world.setCamera(camX, camZ, camYaw, camPitch, Math.sin(stepPhase) * 6);
+    // 歩行の揺れ：上下 ±3.5cm と、左右への小さな重心移動（±1.2cm、歩幅の半分の周期）。設定でオフにできる
+    const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
+    const sway = settings.bob ? Math.sin(stepPhase / 2) * 1.2 * bobAmp : 0;
+    if (!inOpening) world.setCamera(camX, camZ, camYaw, camPitch, bobV, sway, eyeDrop);
 
     const gx = Math.floor(camX / CELL_SIZE);
     const gz = Math.floor(camZ / CELL_SIZE);
@@ -328,17 +343,11 @@ import { createWorld } from "./three_world.js";
     if (cell) {
       document.body.dataset.biome = cell.biome;
       world.setBiome(cell);
-      const bHud = document.getElementById("biome-hud");
-      if (bHud) bHud.textContent = cell.biomeName;
       stats.biomes.add(cell.biomeName);
-
-      // DEPTH は階層で決まる（Level 0 の間は 0m。横に歩いても増えない）
+      // DEPTH は階層で決まる（Level 0 の間は 0m）。画面には出さず、調査報告書にだけ載せる
       if (cell.depth > stats.maxDepth) stats.maxDepth = cell.depth;
-      const dHud = document.getElementById("depth-hud");
-      if (dHud) {
-        const elev = (BASE_ELEV - cell.depth * 0.6).toFixed(1);
-        dHud.textContent = `LEVEL ${cell.level ?? 0} / DEPTH: ${cell.depth}m (標高 ${elev}m)`;
-      }
+      // 蛍光灯の唸り：無音の部屋に入った瞬間だけ完全に途切れる
+      if (!inOpening) setHum(cell.silent ? 0 : cell.biome === "warehouse" ? 0.5 : 1);
     }
 
     // プレイ開始から一定時間で、霧の外の通れる場所にエンティティ出現（距離・深さでは決めない）
@@ -372,8 +381,10 @@ import { createWorld } from "./three_world.js";
       }
     }
     if (interactPrompt) {
-      if (activeInteract && !modalOpen && !inOpening) {
-        interactPrompt.textContent = interactLabel(activeInteract, activeInteractKey);
+      const label = performance.now() < promptMsgUntil ? promptMsg
+        : activeInteract ? interactLabel(activeInteract, activeInteractKey) : "";
+      if (label && !modalOpen && !inOpening && !paused) {
+        interactPrompt.textContent = label;
         interactPrompt.classList.remove("hidden");
       } else {
         interactPrompt.classList.add("hidden");
@@ -387,7 +398,8 @@ import { createWorld } from "./three_world.js";
       const ang = Math.random() * Math.PI * 2;
       const gx = Math.floor(camX / CELL_SIZE + Math.cos(ang) * n);
       const gz = Math.floor(camZ / CELL_SIZE + Math.sin(ang) * n);
-      if (cellMap.has(`${gx},${gz}`)) return { x: (gx + 0.5) * CELL_SIZE, z: (gz + 0.5) * CELL_SIZE };
+      const c = cellMap.get(`${gx},${gz}`);
+      if (c && c.biome !== "warehouse") return { x: (gx + 0.5) * CELL_SIZE, z: (gz + 0.5) * CELL_SIZE };
     }
     return null;
   }
@@ -419,7 +431,7 @@ import { createWorld } from "./three_world.js";
   // 5. エンティティ AI（ゆっくり徘徊 → 見えたら追う。歩き・走りより遅い。
   //    壁の陰に入って見失わせると、最後に見た場所へ向かってからあきらめる → 角を曲がって巻ける）
   function updateEntity(dt) {
-    if (!entity.active || inOpening || modalOpen) return;
+    if (!entity.active || inOpening || modalOpen || paused) return;
 
     // 捕獲直後の無敵時間：敵は遠くで止まり、追跡も捕獲もしない
     if (performance.now() < entity.cooldownUntil) {
@@ -507,6 +519,7 @@ import { createWorld } from "./three_world.js";
   document.getElementById("btn-respawn")?.addEventListener("click", () => {
     document.getElementById("caught-modal")?.classList.add("hidden");
     modalOpen = false;
+    lockPointer();
     // 無敵時間はモーダルを閉じた時点から数える
     entity.cooldownUntil = performance.now() + CAUGHT_INVINCIBLE_MS;
     // ランダムな方向へ 10〜12 セル離して再配置（霧の外なので見えない）
@@ -527,11 +540,32 @@ import { createWorld } from "./three_world.js";
     const iframe = document.getElementById("arcade-iframe");
     if (iframe) iframe.src = "about:blank";
     applyCamera(); // 売切などでプロンプトの文言が変わるので更新
+    if (!inOpening) lockPointer();
   }
 
   async function triggerInteract() {
-    if (!activeInteract || modalOpen || inOpening) return;
+    if (!activeInteract || modalOpen || inOpening || paused) return;
     if (activeInteract.kind === "vending" && vendingLeft(activeInteractKey) <= 0) return; // 本当に売切
+    // その場で済むもの（モーダルを開かない）：扉・鉄扉・エレベーター
+    const it = activeInteract, key = activeInteractKey;
+    if (it.kind === "door" || it.kind === "door_fake") {
+      playDoor(world.toggleDoor(key));
+      applyCamera();
+      return;
+    }
+    if (it.kind === "steel_door") {
+      if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); }
+      applyCamera();
+      return;
+    }
+    if (it.kind === "elevator") {
+      // 次のステップで階層移動につなぐ受け口：今はボタンが灯って稼働音がするだけ
+      world.pressElevator();
+      playMotor();
+      flashPrompt("……ボタンが灯り、上のほうで巻き上げ機の唸りだけが響いている（準備中）");
+      window.dispatchEvent(new CustomEvent("liminal:elevator", { detail: { cell: key, floor: "1F", dir: "up" } }));
+      return;
+    }
     modalOpen = true;
     dragging = false;
     keys.clear();
@@ -560,16 +594,9 @@ import { createWorld } from "./three_world.js";
         document.getElementById("book-body").textContent = "インクが滲んで読めない……";
       }
     } else if (activeInteract.kind === "vending") {
+      // 全部売切の自販機から、なぜか冷たい無地の白い缶が落ちてくる
       vendingDispensed.set(activeInteractKey, (vendingDispensed.get(activeInteractKey) || 0) + 1);
       document.getElementById("can-modal").classList.remove("hidden");
-      document.getElementById("can-label").textContent = "印刷中...";
-      try {
-        const res = await fetch(`api_glitch.php?t=${Date.now()}`);
-        const data = await res.json();
-        document.getElementById("can-label").textContent = (data.corrupted || "ERR").slice(0, 26);
-      } catch (e) {
-        document.getElementById("can-label").textContent = "ERR://SOLD_OUT";
-      }
     } else if (activeInteract.kind === "report") {
       openReportModal();
     }
@@ -579,7 +606,6 @@ import { createWorld } from "./three_world.js";
     stats.cansDrunk++;
     stamina = 100;
     exhausted = false;
-    reverseLeft += 5; // 時計が 5 秒逆行！
     closeAllModals();
   });
   ["arcade-close", "book-close", "btn-close-can", "report-close"].forEach((id) => {
@@ -602,6 +628,7 @@ import { createWorld } from "./three_world.js";
         <div class="stat-box">遊んだ筐体 / 捕獲回数: <strong>${stats.arcadesPlayed} 回 / ${stats.caughtCount} 回</strong></div>
         <div class="stat-box report-hint">ヒント：本・缶・筐体・新しい空間がすべて記録になる。深く潜った部屋の中央には、緑に光る脱出ゲートがあるらしい。</div>`;
     }
+    setPaused(false);
     document.getElementById("report-modal")?.classList.remove("hidden");
     await loadTracesList();
   }
@@ -624,7 +651,6 @@ import { createWorld } from "./three_world.js";
     }
   }
 
-  document.getElementById("btn-open-report")?.addEventListener("click", openReportModal);
   document.getElementById("trace-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = document.getElementById("trace-name")?.value || "";
@@ -640,93 +666,214 @@ import { createWorld } from "./three_world.js";
     await loadTracesList();
   });
 
-  // 7. クイックバー切替（規制モード・懐中電灯・環境音・HUD折りたたみ）
-  const btnMode = document.getElementById("btn-mode");
-  btnMode?.addEventListener("click", () => {
-    dogMode = !dogMode;
+  // 7. 一時停止メニュー（ESC / マウスのロック解除で開く）・設定・懐中電灯・規制モード
+  const pauseMenu = document.getElementById("pause-menu");
+  const pauseMain = document.getElementById("pause-main");
+  const pauseSettings = document.getElementById("pause-settings");
+  function showPausePane(which) {
+    pauseMain?.classList.toggle("hidden", which !== "main");
+    pauseSettings?.classList.toggle("hidden", which !== "settings");
+  }
+  function setPaused(p) {
+    if (p && (inOpening || modalOpen)) return;
+    paused = p;
+    pausedAt = performance.now();
+    pauseMenu?.classList.toggle("hidden", !p);
+    document.body.classList.toggle("paused", p);
+    if (p) {
+      keys.clear();
+      dragging = false;
+      showPausePane("main");
+      if (document.pointerLockElement) document.exitPointerLock();
+    }
+    applyCamera();
+  }
+  function lockPointer() {
+    if (document.pointerLockElement === viewport || !viewport.requestPointerLock) return;
+    try { Promise.resolve(viewport.requestPointerLock()).catch(() => {}); } catch (e) {}
+  }
+  function resume() {
+    setPaused(false);
+    lockPointer();
+  }
+  document.addEventListener("pointerlockchange", () => {
+    if (document.pointerLockElement === viewport) return;
+    if (!inOpening && !modalOpen && !paused) setPaused(true);
+  });
+  document.getElementById("btn-resume")?.addEventListener("click", resume);
+  document.getElementById("btn-settings")?.addEventListener("click", () => showPausePane("settings"));
+  document.getElementById("btn-settings-back")?.addEventListener("click", () => showPausePane("main"));
+  document.getElementById("btn-quit")?.addEventListener("click", openReportModal);
+
+  // 設定の各項目
+  const bindRange = (id, labelId, get, set, fmt) => {
+    const el = document.getElementById(id), lb = document.getElementById(labelId);
+    if (!el) return;
+    el.value = String(get());
+    const show = () => { if (lb) lb.textContent = fmt(get()); };
+    el.addEventListener("input", () => { set(Number(el.value)); saveSettings(); show(); });
+    el.addEventListener("change", () => el.blur()); // WASD がスライダーに取られないように
+    show();
+  };
+  bindRange("set-sens", "set-sens-v", () => settings.sens, (v) => { settings.sens = v || SENS_DEFAULT; }, (v) => (v / SENS_DEFAULT).toFixed(1) + "x");
+  bindRange("set-volume", "set-volume-v", () => settings.volume, (v) => {
+    settings.volume = v;
+    if (master) master.gain.setTargetAtTime(v, audioCtx.currentTime, 0.05);
+  }, (v) => Math.round(v * 100) + "%");
+  const setBob = document.getElementById("set-bob");
+  if (setBob) {
+    setBob.checked = !!settings.bob;
+    setBob.addEventListener("change", () => { settings.bob = setBob.checked; saveSettings(); });
+  }
+  const setQuality = document.getElementById("set-quality");
+  if (setQuality) {
+    setQuality.value = settings.quality;
+    setQuality.addEventListener("change", () => { settings.quality = setQuality.value; saveSettings(); world.setQuality(settings.quality); });
+  }
+  const setDog = document.getElementById("set-dog");
+  setDog?.addEventListener("change", () => {
+    dogMode = setDog.checked;
     document.body.dataset.mode = dogMode ? "dog" : "normal";
-    btnMode.textContent = dogMode ? "🐶 規制モード (巨大犬)" : "👁 通常モード";
     world.setDogMode(dogMode);
   });
 
-  const btnLight = document.getElementById("btn-light");
   function toggleFlashlight() {
     flashlightOn = !flashlightOn;
     document.body.classList.toggle("light-off", !flashlightOn);
     world.setFlashlight(flashlightOn);
-    if (btnLight) btnLight.textContent = flashlightOn ? "🔦 懐中電灯: ON (F)" : "🔦 懐中電灯: OFF (F)";
   }
-  btnLight?.addEventListener("click", toggleFlashlight);
 
-  // 右上のメニュー（既定は折りたたみ。M キーでも開閉、画面をクリックしてプレイに戻ると閉じる）
-  const quickBar = document.getElementById("quick-bar");
-  const btnMenu = document.getElementById("btn-menu");
-  function setMenuOpen(open) {
-    quickBar?.classList.toggle("collapsed", !open);
-    btnMenu?.setAttribute("aria-expanded", String(open));
-    if (btnMenu) btnMenu.textContent = open ? "⚙ 閉じる" : "⚙ メニュー";
-  }
-  btnMenu?.addEventListener("click", () => setMenuOpen(quickBar?.classList.contains("collapsed")));
-  document.getElementById("viewport")?.addEventListener("mousedown", () => setMenuOpen(false));
-
-  btnToggleHud?.addEventListener("click", () => {
-    hudTouched = true;
-    setHudCollapsed(!hudPanel?.classList.contains("collapsed"));
-  });
-
-  // マウス感度スライダー
-  const sensInput = document.getElementById("sens-range");
-  const sensValue = document.getElementById("sens-value");
-  function showSens() {
-    if (sensValue) sensValue.textContent = (mouseSens / SENS_DEFAULT).toFixed(1) + "x";
-  }
-  if (sensInput) {
-    sensInput.value = String(mouseSens);
-    sensInput.addEventListener("input", () => {
-      mouseSens = Number(sensInput.value) || SENS_DEFAULT;
-      localStorage.setItem(SENS_KEY, String(mouseSens));
-      showSens();
-    });
-    // 調整後はフォーカスを外し、WASD / 矢印キーがスライダーに取られないようにする
-    sensInput.addEventListener("change", () => sensInput.blur());
-  }
-  showSens();
-
-  // Web Audio 60Hz 蛍光灯ブーン音（任意 ON/OFF）
-  let audioCtx = null, osc = null, gainNode = null, audioOn = false;
-  const btnAudio = document.getElementById("btn-audio");
-  btnAudio?.addEventListener("click", () => {
-    audioOn = !audioOn;
-    if (audioOn) {
-      if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        osc = audioCtx.createOscillator();
-        gainNode = audioCtx.createGain();
-        osc.type = "sawtooth";
-        osc.frequency.value = 60;
-        gainNode.gain.value = 0.015;
-        osc.connect(gainNode);
-        gainNode.connect(audioCtx.destination);
-        osc.start();
-      } else {
-        audioCtx.resume();
-      }
-      btnAudio.textContent = "🔊 音: ON";
-    } else {
-      audioCtx?.suspend();
-      btnAudio.textContent = "🔇 音: OFF";
+  // Web Audio：蛍光灯の唸り（60Hz + 120Hz）・鉄扉の閉まる音・扉の軋み・エレベーターの稼働音
+  let audioCtx = null, master = null, humGain = null, humLevel = -1;
+  function startAudio() {
+    if (audioCtx) { audioCtx.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    master = audioCtx.createGain();
+    master.gain.value = settings.volume;
+    master.connect(audioCtx.destination);
+    humGain = audioCtx.createGain();
+    humGain.gain.value = 0;
+    humGain.connect(master);
+    const lp = audioCtx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 480;
+    lp.connect(humGain);
+    for (const [f, g] of [[60, 0.032], [120, 0.014]]) {
+      const o = audioCtx.createOscillator(), og = audioCtx.createGain();
+      o.type = "sawtooth";
+      o.frequency.value = f;
+      og.gain.value = g;
+      o.connect(og);
+      og.connect(lp);
+      o.start();
     }
-  });
+    setHum(0.5);
+  }
+  // level：0（無音）〜1。無音の部屋では一瞬で消え、出ると戻ってくる
+  function setHum(level) {
+    if (!humGain || level === humLevel) return;
+    humLevel = level;
+    humGain.gain.setTargetAtTime(level, audioCtx.currentTime, level === 0 ? 0.03 : 0.5);
+  }
+  let noiseBuf = null;
+  function noise() {
+    if (!noiseBuf) {
+      noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const n = audioCtx.createBufferSource();
+    n.buffer = noiseBuf;
+    return n;
+  }
+  function env(g, t, peak, attack, release) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + release);
+  }
+  function playThud() {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.setValueAtTime(72, t);
+    o.frequency.exponentialRampToValueAtTime(30, t + 0.7);
+    env(g, t, 0.9, 0.008, 1.3);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 1.4);
+    const n = noise(), f = audioCtx.createBiquadFilter(), ng = audioCtx.createGain();
+    f.type = "lowpass"; f.frequency.value = 260;
+    env(ng, t, 0.6, 0.005, 0.5);
+    n.connect(f); f.connect(ng); ng.connect(master); n.start(t); n.stop(t + 0.6);
+  }
+  function playDoor(open, heavy = false) {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const n = noise(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+    f.type = "bandpass"; f.frequency.value = heavy ? 380 : open ? 900 : 650; f.Q.value = 6;
+    env(g, t, heavy ? 0.5 : 0.22, 0.05, heavy ? 0.9 : 0.35);
+    n.connect(f); f.connect(g); g.connect(master); n.start(t); n.stop(t + 1.2);
+  }
+  function playMotor() {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const o = audioCtx.createOscillator(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+    o.type = "sawtooth";
+    o.frequency.setValueAtTime(42, t);
+    o.frequency.linearRampToValueAtTime(55, t + 1.5);
+    f.type = "lowpass"; f.frequency.value = 220;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.22, t + 1.0);
+    g.gain.setValueAtTime(0.22, t + 3.0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 4.5);
+    o.connect(f); f.connect(g); g.connect(master); o.start(t); o.stop(t + 4.6);
+  }
+
+  // 鉄扉：Level 0 側へ踏み込むと背後で閉まり、見ていないうちに（または離れたら）ただの壁になる。戻る道はない
+  const STEEL_KEY = "0,0";
+  function sealPatch(c) {
+    if (sealState < 2 || !c) return c;
+    if (c.gx === 0 && c.gz === 0) {
+      c.walls.N = true;
+      if (c.edges) delete c.edges.N;
+      if (c.steps) delete c.steps.N;
+      c.interact = null;
+    }
+    if (c.gx === 0 && c.gz === -1) c.walls.S = true;
+    return c;
+  }
+  function updateSeal(now) {
+    if (sealState === 0) {
+      if (camZ < -110 && world.isDoorOpen(STEEL_KEY)) {
+        world.toggleDoor(STEEL_KEY);
+        sealState = 1;
+        sealClosedAt = now;
+        playThud();
+        playStartedAt = now; // 敵の出現までの時間は Level 0 に入ってから数える
+      }
+    } else if (sealState === 1 && now - sealClosedAt > 900) {
+      const yr = (camYaw * Math.PI) / 180;
+      const tx = CELL_SIZE * 0.5 - camX, tz = -camZ, d = Math.hypot(tx, tz);
+      const facing = (Math.sin(yr) * tx - Math.cos(yr) * tz) / Math.max(1, d);
+      if (facing < 0.26 || d > CELL_SIZE * 2.5 || now - sealClosedAt > 20000) {
+        sealState = 2;
+        for (const k of ["0,0", "0,-1"]) {
+          const c = cellMap.get(k);
+          if (!c) continue;
+          sealPatch(c);
+          if (mountedCells.has(k)) world.remountCell(c);
+        }
+      }
+    }
+  }
 
   // 8. 入力ハンドリング（マウス・キーボード・右クリック VHS ズーム）
   viewport.addEventListener("click", () => {
-    if (inOpening || modalOpen) return;
-    if (!document.pointerLockElement && viewport.requestPointerLock) {
-      Promise.resolve(viewport.requestPointerLock()).catch(() => {});
-    }
+    if (inOpening || modalOpen || paused) return;
+    lockPointer();
   });
   viewport.addEventListener("mousedown", (e) => {
-    if (inOpening || modalOpen) return;
+    if (inOpening || modalOpen || paused) return;
     if (e.button === 2) document.body.classList.add("is-zooming");
     else dragging = true;
   });
@@ -741,35 +888,41 @@ import { createWorld } from "./three_world.js";
     document.body.classList.remove("is-zooming");
   });
   window.addEventListener("mousemove", (e) => {
-    if (inOpening || modalOpen) return;
+    if (inOpening || modalOpen || paused) return;
     if (document.pointerLockElement === viewport || dragging) {
-      camYaw += e.movementX * mouseSens;
-      camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * mouseSens));
+      camYaw += e.movementX * settings.sens;
+      camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * settings.sens));
       applyCamera();
     }
   });
 
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
-    if (k === "escape" && modalOpen) { closeAllModals(); return; }
-    if (inOpening || modalOpen) return;
-    if (e.target instanceof HTMLInputElement) return; // 感度スライダーなどの操作中
+    if (k === "escape") {
+      if (modalOpen) { closeAllModals(); return; }
+      if (inOpening) return;
+      // ロック中の ESC はブラウザがロック解除に使う（pointerlockchange で一時停止）。直後に届く ESC は無視
+      if (paused) { if (performance.now() - pausedAt > 350) resume(); return; }
+      setPaused(true);
+      return;
+    }
+    if (inOpening || modalOpen || paused) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     if (k === "f") { toggleFlashlight(); return; }
     if (k === "e") { triggerInteract(); return; }
-    if (k === "m") { setMenuOpen(quickBar?.classList.contains("collapsed")); return; }
     keys.add(k);
   });
   window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 
   // 9. メインループ（歩行・Shift ダッシュ・スタミナ・エンティティ AI）
-  const staminaFill = document.getElementById("stamina-fill");
+  const fatigueEl = document.getElementById("fatigue");
   let lastFrame = performance.now();
 
   function loop(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
     lastFrame = now;
 
-    if (!inOpening && !modalOpen) {
+    if (!inOpening && !modalOpen && !paused) {
       let f = 0, s = 0;
       if (keys.has("w") || keys.has("arrowup")) f += 1;
       if (keys.has("s") || keys.has("arrowdown")) f -= 1;
@@ -786,14 +939,17 @@ import { createWorld } from "./three_world.js";
         stamina = Math.min(100, stamina + 20 * dt);
         if (stamina >= 25) exhausted = false;
       }
-      if (staminaFill) staminaFill.style.width = stamina.toFixed(0) + "%";
+      // 疲れ：画面の隅がごくわずかに暗く脈打つ（バーは出さない）
+      const fatigueTarget = exhausted ? 0.5 + 0.22 * Math.sin(now / 1000 * 2.4) : stamina < 35 ? ((35 - stamina) / 35) * 0.3 : 0;
+      fatigueLevel += (fatigueTarget - fatigueLevel) * Math.min(1, dt * 3);
+      if (fatigueEl) fatigueEl.style.opacity = fatigueLevel.toFixed(3);
 
       if (moving) {
         const len = Math.hypot(f, s);
         const rad = (camYaw * Math.PI) / 180;
         const curCell = getCurrentCell();
         const waterMul = curCell?.water ? 0.68 : 1.0; // プール水中は速度低下
-        const baseSpeed = wantSprint ? 780 : 500;
+        const baseSpeed = wantSprint ? 780 : exhausted ? 330 : 500; // 息切れ中は自然に足が遅くなる
         const dist = baseSpeed * waterMul * dt;
 
         const dx = (Math.sin(rad) * (f / len) + Math.cos(rad) * (s / len)) * dist;
@@ -802,13 +958,14 @@ import { createWorld } from "./three_world.js";
         let moved = false;
         if (canStand(camX + dx, camZ)) { camX += dx; moved = true; }
         if (canStand(camX, camZ + dz)) { camZ += dz; moved = true; }
-        if (moved) {
-          if (!hudTouched) autoCollapseHud();
-          stepPhase += (wantSprint ? 18 : 13) * dt;
-          applyCamera();
-        }
+        if (moved) stepPhase += (wantSprint ? 16 : exhausted ? 9.5 : 12) * dt;
       }
+      // 揺れの強さ・屈む量はなめらかに追従させる
+      bobAmp += ((moving ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
+      eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
+      applyCamera();
 
+      updateSeal(now);
       updateEntity(dt);
     }
 
@@ -816,48 +973,6 @@ import { createWorld } from "./three_world.js";
     world.render(now);
     requestAnimationFrame(loop);
   }
-
-  // 10. たまに逆行する時計
-  const clockEl = document.getElementById("vhs-clock");
-  let clockMs = Date.now();
-  let reverseLeft = 0;
-  const pad2 = (n) => String(n).padStart(2, "0");
-
-  setInterval(() => {
-    if (!clockEl) return;
-    if (reverseLeft > 0) {
-      clockMs -= 1000;
-      reverseLeft--;
-      clockEl.classList.add("reversing");
-    } else {
-      clockMs += 1000;
-      clockEl.classList.remove("reversing");
-      if (Math.random() < 0.12) reverseLeft = 2 + Math.floor(Math.random() * 4);
-    }
-    const d = new Date(clockMs);
-    const year = Math.random() < 0.05 ? 1998 + Math.floor(Math.random() * 2) : d.getFullYear();
-    clockEl.textContent = `${reverseLeft > 0 ? "◀ " : ""}${year}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-  }, 1000);
-
-  // 11. 時々現れる文字化けテキスト API（画面右下の隅に、控えめな頻度で）
-  const glitchToast = document.getElementById("glitch-toast");
-  function scheduleGlitch() {
-    setTimeout(async () => {
-      if (!inOpening && !modalOpen && glitchToast && Math.random() < 0.7) {
-        try {
-          const res = await fetch(`api_glitch.php?t=${Date.now()}`);
-          const data = await res.json();
-          if (data?.ok && data.corrupted) {
-            glitchToast.textContent = data.corrupted;
-            glitchToast.classList.add("show");
-            setTimeout(() => glitchToast.classList.remove("show"), 3000);
-          }
-        } catch (e) {}
-      }
-      scheduleGlitch();
-    }, 28000 + Math.random() * 22000);
-  }
-  scheduleGlitch();
 
   applyCamera();
   requestAnimationFrame(loop);

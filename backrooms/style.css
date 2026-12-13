@@ -44,8 +44,7 @@ html, body {
 .opening-stage.fade-out { opacity: 0; pointer-events: none; }
 .opening-stage.entering .opening-ui { opacity: 0; transform: translate(-50%, 14px); }
 /* オープニング中はゲームの HUD を隠す */
-body.in-opening .vhs-hud, body.in-opening .hud-panel, body.in-opening .quick-bar,
-body.in-opening .bottom-bar, body.in-opening .crosshair { opacity: 0; pointer-events: none; }
+body.in-opening .crosshair, body.in-opening .interact-prompt { opacity: 0; pointer-events: none; }
 .op-title {
   margin: 0 0 6px; font-size: 1.5rem; letter-spacing: 0.32em; font-weight: 700; color: #efe6cf;
   text-shadow: 0 0 18px rgba(255,240,200,.18);
@@ -62,6 +61,7 @@ body.in-opening .bottom-bar, body.in-opening .crosshair { opacity: 0; pointer-ev
 .op-loc { font-size: 0.72rem; color: var(--accent); letter-spacing: 0.12em; margin-bottom: 6px; }
 .op-caption { margin: 0 0 14px; font-size: 0.92rem; line-height: 1.6; }
 .op-btns { display: flex; justify-content: center; gap: 10px; }
+.op-hint { margin: 12px 0 0; font-size: 0.7rem; color: rgba(239,230,207,.55); letter-spacing: 0.06em; }
 
 /* ====== 屋外用の空背景 ====== */
 .sky-backdrop {
@@ -441,9 +441,17 @@ body[data-mode="dog"] .danger-pulse {
   position: fixed; inset: 0; z-index: 7; pointer-events: none;
   background: radial-gradient(circle, transparent 62%, rgba(0,0,0,.22) 100%);
 }
+/* 中央の小さな白い点（照準）。一時停止中は隠す */
 .crosshair {
-  position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%);
-  z-index: 9; pointer-events: none; color: rgba(255,255,255,.55); font-size: 1rem;
+  position: fixed; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
+  z-index: 9; pointer-events: none; border-radius: 50%;
+  background: rgba(255,255,255,.72); box-shadow: 0 0 2px rgba(0,0,0,.6);
+}
+body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
+/* 疲労：画面の隅がごくわずかに暗く脈打つ（opacity は app.js が動かす） */
+.fatigue {
+  position: fixed; inset: 0; z-index: 8; pointer-events: none; opacity: 0;
+  background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%);
 }
 
 .vhs-hud {
@@ -507,12 +515,40 @@ body[data-mode="dog"] .danger-pulse {
   padding: 6px 10px; color: var(--ink);
 }
 
+/* [E] の案内：中央の点のすぐ下に、控えめな白文字だけ */
 .interact-prompt {
-  position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 13;
-  background: rgba(10, 14, 20, 0.9); border: 1px solid #22d3ee; color: #67e8f9;
-  padding: 8px 16px; font-size: 0.85rem; font-weight: 800; letter-spacing: 0.06em;
-  box-shadow: 0 0 22px rgba(34,211,238,.4);
+  position: fixed; left: 50%; top: calc(50% + 26px); transform: translateX(-50%); z-index: 13;
+  color: rgba(255,255,255,.82); font-size: 0.8rem; letter-spacing: 0.06em; white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 10px rgba(0,0,0,.7); pointer-events: none;
 }
+
+/* ====== 一時停止メニュー ====== */
+.pause-menu {
+  position: fixed; inset: 0; z-index: 35;
+  background: rgba(4, 5, 4, 0.55); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+}
+.pause-card {
+  width: min(380px, 90vw); padding: 22px 24px 16px; text-align: center;
+  background: rgba(14, 14, 11, 0.86); border: 1px solid rgba(255,255,255,.12);
+}
+.pause-title { font-size: 0.8rem; letter-spacing: 0.4em; color: rgba(239,230,207,.7); margin-bottom: 16px; }
+.pause-main, .pause-settings { display: flex; flex-direction: column; gap: 8px; }
+.pause-btn {
+  font: inherit; font-size: 0.9rem; padding: 10px 14px; cursor: pointer;
+  background: transparent; color: #efe6cf; border: 1px solid rgba(239,230,207,.25);
+}
+.pause-btn:hover, .pause-btn:focus-visible { background: rgba(239,230,207,.1); border-color: rgba(239,230,207,.6); outline: none; }
+.pause-back { margin-top: 6px; }
+.set-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 0.8rem; color: #e7dfca; padding: 4px 2px; text-align: left;
+}
+.set-row input[type="range"] { flex: 1; max-width: 150px; accent-color: #d8c89a; }
+.set-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: #d8c89a; }
+.set-row select { font: inherit; background: #1a1a15; color: #efe6cf; border: 1px solid rgba(239,230,207,.3); padding: 3px 6px; }
+.set-row span { width: 3.2em; text-align: right; color: rgba(239,230,207,.65); font-size: 0.72rem; }
+.pause-credits { margin-top: 16px; font-size: 0.6rem; line-height: 1.5; color: rgba(239,230,207,.38); }
 
 /* 文字化け断片：視界の中央を塞がないよう左下（スタミナバーの上）に小さく出す。クリック・Pointer Lock は素通し */
 .glitch-toast {
@@ -574,7 +610,7 @@ body[data-mode="dog"] .danger-pulse {
 }
 .can-visual {
   width: 96px; height: 150px; border-radius: 12px; flex-shrink: 0;
-  background: linear-gradient(90deg, #cbd5e1, #f8fafc 45%, #94a3b8);
+  background: linear-gradient(90deg, #c9ccce, #fbfbfa 45%, #a2a6a9);
   color: #111827; display: flex; align-items: center; justify-content: center;
   padding: 8px; font-size: 0.65rem; font-weight: 800; word-break: break-all; text-align: center;
 }
