@@ -4,14 +4,17 @@ declare(strict_types=1);
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
  *
- * - library   無限図書館：壁はすべて木の本棚（高い天井）。読書机、観測記録の棚、自分の記録本。
- *             階段だけの吹き抜け・スケール崩壊（極低天井 → 超高天井）の通路も混じる
- * - pool      プール → 地下貯水池：白／淡青タイルのアーチの部屋（足首までの水）から、北へ進むと巨大な柱の並ぶ貯水池へ地続き
- * - hospital  歪な病院：閉院した待合室（暗い受付・赤い LED の 000・長椅子）、診察室、病室、不自然に広いホールを廊下でつなぐ
+ * - library   無限図書館：2 層吹き抜けの広い閲覧ホール（2 階は本棚の回廊）と、狭い本棚の迷路が切り替わる。
+ *             観測記録の棚、自分の記録本。階段だけの吹き抜け・スケール崩壊（極低天井 → 超高天井）の通路も混じる
+ * - pool      プール → 地下貯水池：大小のプール室・アーチの廊下・柱のホール（足首までの水）。
+ *             北へ進むと、緩やかにうねった境界の手前で「タイル壁と巨大なコンクリート柱が混ざる移行帯」を挟んで、巨大な柱の並ぶ貯水池へ地続き
+ * - hospital  歪な病院：長い細廊下・広すぎる待合ホール・極端に狭い病室／診察室を非対称につなぐ
  * - parking   深夜の無人駐車場（屋外）：ナトリウム街灯・白線・車止め・カラーコーン・光る「満車 FULL」
  * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
  * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
  *
+ * 屋内の 3 エリア（図書館・プール・病院）は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）を
+ * エリアごとのパラメータで回す。区画の中には 2 層ブロック（吹き抜け・2 階・階段）も入る。
  * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
  */
@@ -24,45 +27,122 @@ const AREA_INFO = [
     'dreamcore' => ['name' => '偽物の青空と芝生',     'outdoor' => true,  'wallH' => 110, 'water' => false],
     'culdesac'  => ['name' => '夜の袋小路',           'outdoor' => true,  'wallH' => 120, 'water' => false],
 ];
-const POOL_RESERVOIR_Z = -10;       // これより北（gz <= -10）は地下貯水池
+const AR_OX = 12;   // セル (0,0) が区画 (0,0) の lx=12, lz=12 になるようにずらす
+const AR_OZ = 12;
 
 function area_is_cab(int $gx, int $gz): bool
 {
     return $gx === 0 && $gz === -1;
 }
 
-/** 病院：6×6 の区画ごとに 3×3 の部屋と十字の廊下。ときどき 5×5 の不自然に広いホール */
-function hosp_local(int $seed, int $gx, int $gz): array
+function area_indoor(string $area): bool
 {
-    $ox = $gx + 2;
-    $oz = $gz + 2;
-    $rx = floor_div_int($ox, 6);
-    $rz = floor_div_int($oz, 6);
-    $big = !($rx === 0 && $rz === 0) && region_hash($seed, $rx, $rz, 5) % 4 === 0;
-    return [pos_mod($ox, 6), pos_mod($oz, 6), $rx, $rz, $big];
+    return $area === 'library' || $area === 'pool' || $area === 'hospital';
 }
 
-function hosp_room_type(int $seed, int $rx, int $rz, bool $big): string
+/**
+ * プールと地下貯水池の境界：x に沿って緩やかにうねる曲線（z = 約 -6〜-16）。
+ * 曲線より北は貯水池、曲線から 3 セルは移行帯、それより南はプール
+ */
+function pool_zone(int $seed, int $gx, int $gz): string
 {
-    if ($rx === 0 && $rz === 0) {
-        return 'waiting';
+    $p1 = (coord_hash($seed, 17, 3, 61) % 628) / 100;
+    $p2 = (coord_hash($seed, 5, 29, 62) % 628) / 100;
+    $zb = -11 + (int)round(3 * sin($gx * 0.23 + $p1) + 2 * sin($gx * 0.085 + $p2));
+    if ($gz <= $zb) {
+        return 'reservoir';
     }
-    if ($big) {
-        return 'hall';
+    return $gz <= $zb + 3 ? 'transition' : 'pool';
+}
+
+/** 屋内エリアの区画のレイアウト（メモ化） */
+function ar_layout(int $seed, string $area, int $rx, int $rz): array
+{
+    static $memo = [];
+    $key = "$seed:$area:$rx:$rz";
+    if (isset($memo[$key])) {
+        return $memo[$key];
     }
-    $r = region_hash($seed, $rx, $rz, 6) % 20;
-    return $r < 6 ? 'waiting' : ($r < 13 ? 'exam' : 'ward');
+    if (count($memo) > 128) {
+        $memo = [];
+    }
+    $start = $rx === 0 && $rz === 0;
+    // 開始区画：かご (12,11)・到着の部屋 (10..14, 12..14) の周りには 2 層ブロックを置かない
+    $reserved = $start ? [[9, 10, 7, 6]] : [];
+    $cellOk = null;
+    if ($area === 'pool') {
+        // 2 層ブロックはプール側にだけ（移行帯・貯水池にはかからない）
+        $cellOk = fn(int $lx, int $lz): bool => pool_zone($seed, $rx * REG_R + $lx - AR_OX, $rz * REG_R + $lz - AR_OZ) === 'pool';
+    }
+    $override = $start ? function (array &$S) use ($area): void { ar_start_override($S, $area); } : null;
+    return $memo[$key] = reg_build($seed, $area, $rx, $rz, $reserved, $cellOk, $override);
+}
+
+/** 到着の部屋（5×3）とエレベーターのかごを上書き */
+function ar_start_override(array &$S, string $area): void
+{
+    $R = REG_R;
+    $base = $S['nextId'];
+    $roomType = ['library' => 'stacks', 'pool' => 'pool_big', 'hospital' => 'waiting'][$area] ?? 'room';
+    $rooms = [[$roomType, 10, 12, 5, 3], ['cab', 12, 11, 1, 1]];
+    $cells = [];
+    foreach ($rooms as $k => [$t, $x, $z, $w, $d]) {
+        $id = $base + $k;
+        $S['type'][$id] = $t;
+        $S['h'][$id] = reg_type_h($area, $t);
+        for ($zz = $z; $zz < $z + $d; $zz++) {
+            for ($xx = $x; $xx < $x + $w; $xx++) {
+                $i = $xx + $zz * $R;
+                $S['leafOf'][$i] = $id;
+                $cells[] = $i;
+            }
+        }
+    }
+    foreach ($cells as $i) {
+        unset($S['pillars'][$i], $S['deco'][$i], $S['cellH'][$i], $S['dead'][$S['leafOf'][$i]]);
+        $lx = $i % $R;
+        $lz = intdiv($i, $R);
+        foreach ([[$i, 'E', $lx < $R - 1 ? $i + 1 : -1], [$i, 'S', $lz < $R - 1 ? $i + $R : -1],
+                  [$i - 1, 'E', $lx > 0 ? $i - 1 : -1], [$i - $R, 'S', $lz > 0 ? $i - $R : -1]] as [$o, $dir, $j]) {
+            if ($j < 0) {
+                continue;
+            }
+            $other = $o === $i ? $j : $o;
+            $wall = $S['leafOf'][$i] !== $S['leafOf'][$other];
+            if ($dir === 'E') {
+                $S['wE'][$o] = $wall;
+            } else {
+                $S['wS'][$o] = $wall;
+            }
+            unset($S['deco'][$o][$dir]);
+            $S['locked']["$o:$dir"] = true;
+        }
+    }
+    // かご ⇔ 到着の部屋（扉はかご側のセルが描く）、到着の部屋から周りへ 5 か所
+    $S['wS'][12 + 11 * $R] = false;
+    foreach ([[9, 13, 'E'], [14, 13, 'E'], [11, 14, 'S'], [10, 11, 'S'], [14, 11, 'S']] as [$lx, $lz, $dir]) {
+        if ($dir === 'E') {
+            $S['wE'][$lx + $lz * $R] = false;
+        } else {
+            $S['wS'][$lx + $lz * $R] = false;
+        }
+    }
+}
+
+/** セル (gx, gz) の区画とその中の位置：[layout, i, lx, lz] */
+function ar_locate(int $seed, string $area, int $gx, int $gz): array
+{
+    $ox = $gx + AR_OX;
+    $oz = $gz + AR_OZ;
+    $lx = pos_mod($ox, REG_R);
+    $lz = pos_mod($oz, REG_R);
+    return [ar_layout($seed, $area, floor_div_int($ox, REG_R), floor_div_int($oz, REG_R)), $lx + $lz * REG_R, $lx, $lz];
 }
 
 function area_walkable(int $seed, string $area, int $gx, int $gz): bool
 {
     if (area_is_cab($gx, $gz) || ($gx === 0 && ($gz === 0 || $gz === 1))) {
         return true;
-    }
-    if ($area === 'hospital') {
-        [$lx, $lz, , , $big] = hosp_local($seed, $gx, $gz);
-        $lim = $big ? [0, 4] : [1, 3];
-        return ($lx >= $lim[0] && $lx <= $lim[1] && $lz >= $lim[0] && $lz <= $lim[1]) || $lx === 2 || $lz === 2;
     }
     if ($area === 'culdesac') {
         return (abs($gx) <= 1 && $gz >= -22 && $gz <= 3) || (abs($gx) <= 3 && $gz >= -26 && $gz <= -23);
@@ -81,26 +161,24 @@ function area_edge_wall(int $seed, string $area, int $gx, int $gz, string $dir):
     if (area_is_cab($gx, $gz) || area_is_cab($nx, $nz)) {
         return !(area_is_cab($gx, $gz) && $dir === 'S');   // かごの扉（南の辺）だけ開いている
     }
-    if ($area === 'library') {
-        $lx = pos_mod($gx + 4, 8);
-        $lz = pos_mod($gz + 4, 8);
-        if ($dir === 'E') {
-            return in_array($lx, [1, 3, 5], true) && $lz >= 1 && $lz <= 6 && coord_hash($seed, $gx, $gz, 41) % 11 !== 0;
-        }
-        return $lz === 7 && in_array($lx, [0, 1, 3, 4, 6], true) && coord_hash($seed, $gx, $gz, 42) % 9 !== 0;
+    if (!area_indoor($area)) {
+        return false;
     }
+    [$L, $i, $lx, $lz] = ar_locate($seed, $area, $gx, $gz);
+    $wall = reg_wall($L, $i, $lx, $lz, $gx, $gz, $dir,
+        fn(bool $v, int $line, int $pos): bool => reg_boundary_open($seed, $area, $v, $line, $pos, AR_OX, AR_OZ));
     if ($area === 'pool') {
-        if (min($gz, $nz) <= POOL_RESERVOIR_Z) {
+        $za = pool_zone($seed, $gx, $gz);
+        $zb = pool_zone($seed, $nx, $nz);
+        if ($za === 'reservoir' || $zb === 'reservoir') {
             return false;   // 貯水池は柱だけ（境目も開いている）
         }
-        $lx = pos_mod($gx + 2, 4);
-        $lz = pos_mod($gz + 2, 4);
-        if ($dir === 'E') {
-            return $lx === 3 && $lz !== 1 && coord_hash($seed, $gx, $gz, 43) % 7 !== 0;
+        if ($za === 'transition' || $zb === 'transition') {
+            // 移行帯：タイルの壁が途切れ途切れに残る
+            return $wall && coord_hash($seed, $gx, $gz, $dir === 'E' ? 43 : 44) % 100 < 45;
         }
-        return $lz === 3 && $lx !== 2 && coord_hash($seed, $gx, $gz, 44) % 7 !== 0;
     }
-    return false;
+    return $wall;
 }
 
 function area_wall(int $seed, string $area, int $gx, int $gz, string $dir): bool
@@ -114,20 +192,12 @@ function area_wall(int $seed, string $area, int $gx, int $gz, string $dir): bool
     return true;
 }
 
-/** 図書館：区画ごとの異常（スケール崩壊の通路・階段の吹き抜け） */
-function lib_scale_row(int $seed, int $gx, int $gz): bool
+/** 屋内エリアのセルの部屋の種類・天井高・部屋番号 */
+function area_kind(int $seed, string $area, int $gx, int $gz): array
 {
-    $rx = floor_div_int($gx + 4, 8);
-    $rz = floor_div_int($gz + 4, 8);
-    return !($rx === 0 && $rz === 0) && pos_mod($gz + 4, 8) === 0 && region_hash($seed, $rx, $rz, 3) % 3 === 0;
-}
-
-function lib_stairwell(int $seed, int $gx, int $gz): bool
-{
-    $rx = floor_div_int($gx + 4, 8);
-    $rz = floor_div_int($gz + 4, 8);
-    return !($rx === 0 && $rz === 0) && pos_mod($gx + 4, 8) === 6 && pos_mod($gz + 4, 8) === 4
-        && region_hash($seed, $rx, $rz, 4) % 3 === 1;
+    [$L, $i] = ar_locate($seed, $area, $gx, $gz);
+    $id = $L['leafOf'][$i];
+    return [$L['type'][$id], $L['cellH'][$i] ?? $L['h'][$id], $id];
 }
 
 function area_height(int $seed, string $area, int $gx, int $gz): int
@@ -135,21 +205,19 @@ function area_height(int $seed, string $area, int $gx, int $gz): int
     if (area_is_cab($gx, $gz)) {
         return 260;
     }
-    switch ($area) {
-        case 'library':
-            if (lib_stairwell($seed, $gx, $gz)) {
-                return 1350;
-            }
-            if (lib_scale_row($seed, $gx, $gz)) {
-                return [190, 240, 330, 480, 700, 1000, 1400, 1400][pos_mod($gx + 4, 8)];
-            }
-            return 620;
-        case 'pool':
-            return $gz <= POOL_RESERVOIR_Z ? 1150 : 380;
-        case 'hospital':
-            return hosp_local($seed, $gx, $gz)[4] ? 420 : 290;
+    if (!area_indoor($area)) {
+        return AREA_INFO[$area]['wallH'];
     }
-    return AREA_INFO[$area]['wallH'];
+    if ($area === 'pool') {
+        $z = pool_zone($seed, $gx, $gz);
+        if ($z === 'reservoir') {
+            return 1150;
+        }
+        if ($z === 'transition') {
+            return 780;
+        }
+    }
+    return area_kind($seed, $area, $gx, $gz)[1];
 }
 
 function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
@@ -174,6 +242,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
     $wallDirs = array_keys(array_filter($walls));
     $anyWall = (bool)$wallDirs;
+    $corner = (($walls['N'] || $walls['S']) && ($walls['W'] || $walls['E']));
     $h = coord_hash($seed, $gx, $gz, 99 + strlen($area));
     $r = $h % 100;
     $nearSpawn = abs($gx) <= 2 && $gz >= -3 && $gz <= 3;
@@ -187,7 +256,33 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $lightOff = false;
     $lightBad = $h % 13 === 0;
     $house = null;
+    $up = null;
+    $stairInfo = null;
+    $void = false;
+    $type = '';
+    $dead = false;
+    $first = false;
+    $lpillar = null;
+    $L = null;
+    $id = 0;
     $book = ['kind' => 'book', 'label' => '[E] 本を開いて読む'];
+    $shelfBook = ['kind' => 'book', 'label' => '[E] 棚から本を抜き出す'];
+    $logBook = ['kind' => 'logbook', 'label' => '[E] 観測記録の棚から 1 冊抜き出す'];
+
+    if (area_indoor($area) && !$cab) {
+        [$L, $i, $lx, $lz] = ar_locate($seed, $area, $gx, $gz);
+        $id = $L['leafOf'][$i];
+        $type = $L['type'][$id];
+        $edges = $L['deco'][$i] ?? [];
+        $up = reg_up_cell($L, $i, $lx, $lz);
+        $stairInfo = $L['stair'][$i] ?? null;
+        $void = $type === 'void';
+        $dead = isset($L['dead'][$id]);
+        $first = ($L['first'][$id] ?? -1) === $i;
+        $lpillar = $L['pillars'][$i] ?? null;
+        // 開口が無くなった辺（BFS 前の deco が残っていても、壁なら描かない）
+        $edges = array_filter($edges, fn($k, $d) => !$walls[$d], ARRAY_FILTER_USE_BOTH);
+    }
 
     if ($cab) {
         $props[] = 'cab_panel';
@@ -198,111 +293,140 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         $lightBad = false;
     } elseif ($gx === 0 && $gz === 1) {
         $props[] = 'floor_plate';
+    } elseif ($stairInfo !== null) {
+        $zone = 'stairs';       // 2 階へ上がる本物の階段（置き物なし）
     } else {
         switch ($area) {
             case 'library':
-                $zone = 'stacks';
-                if (lib_stairwell($seed, $gx, $gz)) {
+                $zone = $void ? 'reading_hall' : ($type === 'reading' ? 'reading' : 'stacks');
+                if ($type === 'stair') {
                     $zone = 'stair';
-                    $props[] = 'stairwell';
-                } elseif (lib_scale_row($seed, $gx, $gz)) {
-                    $zone = $wh >= 1000 ? 'scale_high' : 'scale';
-                }
-                if ($props) {
+                    if (l0_leaf_center($L, $id) === $i) {
+                        $props[] = 'stairwell';
+                    }
                     break;
+                }
+                if ($type === 'scale') {
+                    $zone = $wh >= FOG_TOP_H ? 'scale_high' : 'scale';
                 }
                 if ($gx === 1 && $gz === 0) {
                     $props[] = 'log_shelf';
-                    $interact = ['kind' => 'logbook', 'label' => '[E] 観測記録の棚から 1 冊抜き出す'];
+                    $interact = $logBook;
                 } elseif ($gx === 0 && $gz === 2) {
                     $props[] = 'own_log';
                     $interact = ['kind' => 'ownlog', 'label' => '[E] 机の上の記録本を開く'];
+                } elseif ($dead) {
+                    // 行き止まりの小部屋：棚と額縁だけ
+                    if ($anyWall) {
+                        if ($r < 35) {
+                            $props[] = 'shelf_book';
+                            $interact = $shelfBook;
+                        } elseif ($r < 45 && !$nearSpawn) {
+                            $props[] = 'log_shelf';
+                            $interact = $logBook;
+                        } elseif ($r < 75) {
+                            $props[] = 'painting';
+                        }
+                    }
                 } elseif ($anyWall) {
-                    if ($r < 16) {
+                    if ($r < ($void || $type === 'reading' ? 22 : 16)) {
                         $props[] = 'shelf_book';
-                        $interact = ['kind' => 'book', 'label' => '[E] 棚から本を抜き出す'];
+                        $interact = $shelfBook;
                     } elseif ($r < 19 && !$nearSpawn) {
                         $props[] = 'log_shelf';
-                        $interact = ['kind' => 'logbook', 'label' => '[E] 観測記録の棚から 1 冊抜き出す'];
+                        $interact = $logBook;
                     } elseif ($r < 25 && $wh < FOG_TOP_H) {
                         $props[] = 'painting';
                     }
                 } else {
-                    if ($r < 8) {
+                    $desk = $void || $type === 'reading' ? 20 : 6;
+                    if ($r < $desk) {
                         $props[] = 'reading_desk';
                         $interact = $book;
-                    } elseif ($r < 10 && !$nearSpawn) {
+                    } elseif ($r < $desk + 2 && !$nearSpawn && $up === null) {
                         $props[] = 'floor_hole';
-                    } elseif ($r < 12) {
+                    } elseif ($r < $desk + 6) {
                         $props[] = 'chair';
                     }
                 }
-                $lightOff = $wh >= FOG_TOP_H || $h % 5 === 0;
+                $lightOff = $wh >= FOG_TOP_H || ($h % 5 === 0 && !$void);
                 break;
 
             case 'pool':
-                if ($gz <= POOL_RESERVOIR_Z) {
+                $pz = pool_zone($seed, $gx, $gz);
+                if ($pz === 'reservoir') {
                     $zone = 'reservoir';
                     $biome = 'reservoir';
-                    if (pos_mod($gx, 2) === 0 && pos_mod($gz, 2) === 0) {
+                    if ($r < 28 && !$nearSpawn) {
                         $props[] = 'pillar';
                         $pillar = [165 + ($h % 4) * 15, ($h % 41) - 20, (intdiv($h, 41) % 41) - 20];
                     }
                     $lightOff = $h % 3 !== 0;
+                    $edges = [];
+                } elseif ($pz === 'transition') {
+                    // 移行帯：タイルとコンクリートの区画が混ざり、巨大な柱が立ち始める
+                    $zone = 'transition';
+                    $biome = intdiv($h, 100) % 100 < 50 ? 'reservoir' : 'pool';
+                    if ($r < 34 && !$nearSpawn) {
+                        $props[] = 'pillar';
+                        $pillar = [150 + ($h % 4) * 15, ($h % 31) - 15, (intdiv($h, 31) % 31) - 15];
+                    }
+                    $lightOff = $h % 2 === 0;
+                    $edges = array_filter($edges, fn($k) => $k === 'arch');
                 } else {
-                    $zone = 'pool';
-                    $lx = pos_mod($gx + 2, 4);
-                    $lz = pos_mod($gz + 2, 4);
-                    if ($lx === 3 && !$walls['E']) {
-                        $edges['E'] = 'arch';
-                    }
-                    if ($lz === 3 && !$walls['S']) {
-                        $edges['S'] = 'arch';
-                    }
-                    if ($r < 6) {
+                    $zone = $void ? 'pool_hall' : $type;
+                    if ($lpillar !== null) {
+                        $props[] = 'pillar';
+                        $pillar = $lpillar;
+                    } elseif ($dead && $anyWall) {
+                        $props[] = $r < 40 ? 'pool_ladder' : ($r < 60 ? 'pool_float' : null);
+                    } elseif ($r < 6) {
                         $props[] = 'pool_float';
                     } elseif ($anyWall && $r < 13) {
                         $props[] = 'pool_ladder';
                     }
+                    $props = array_values(array_filter($props));
                 }
                 break;
 
             case 'hospital':
-                [$lx, $lz, $rx, $rz, $big] = hosp_local($seed, $gx, $gz);
-                $type = hosp_room_type($seed, $rx, $rz, $big);
-                $lim = $big ? [0, 4] : [1, 3];
-                $inRoom = $lx >= $lim[0] && $lx <= $lim[1] && $lz >= $lim[0] && $lz <= $lim[1];
-                $zone = $inRoom ? $type : 'corridor';
-                if ($inRoom && !$big) {
-                    foreach (['N' => [2, 1], 'S' => [2, 3], 'W' => [1, 2], 'E' => [3, 2]] as $dir => [$ex, $ez]) {
-                        if ($lx === $ex && $lz === $ez && !$walls[$dir]) {
-                            $edges[$dir] = 'frame';
-                        }
-                    }
-                }
-                $pos = "$lx,$lz";
-                if ($inRoom && $type === 'waiting') {
-                    $props[] = ['1,1' => 'reception', '3,1' => 'bench_long', '1,3' => 'bench_long', '3,3' => 'plant', '1,2' => 'board', '3,2' => 'board'][$pos] ?? null;
-                } elseif ($inRoom && $type === 'exam') {
-                    $props[] = ['1,1' => 'bed_med', '3,1' => 'desk_monitor', '1,3' => 'cabinet', '3,3' => 'iv_stand', '1,2' => 'board'][$pos] ?? null;
-                } elseif ($inRoom && $type === 'ward') {
-                    $props[] = ['1,1' => 'bed_med', '3,1' => 'bed_med', '1,3' => 'bed_med', '3,3' => 'bed_med', '1,2' => 'iv_stand', '3,2' => 'iv_stand'][$pos] ?? null;
-                } elseif ($inRoom && $type === 'hall') {
-                    if (($lz === 1 || $lz === 3) && $lx !== 2) {
+                $zone = $void ? 'hall' : ($type === 'corr' ? 'corridor' : $type);
+                if ($lpillar !== null) {
+                    $props[] = 'pillar';
+                    $pillar = $lpillar;
+                } elseif ($type === 'waiting' || $type === 'hall' || $void) {
+                    if ($first && $anyWall && !$void) {
+                        $props[] = 'reception';
+                    } elseif (!$anyWall && $r < 26) {
                         $props[] = 'bench_long';
+                    } elseif ($anyWall && $r < 12) {
+                        $props[] = 'board';
+                    } elseif ($anyWall && $corner && $r < 22) {
+                        $props[] = 'plant';
                     } elseif ($anyWall && $r < 30) {
-                        $props[] = 'board';
-                    }
-                } elseif (!$inRoom) {
-                    if ($anyWall && $r < 12) {
-                        $props[] = 'painting';
-                    } elseif ($anyWall && $r < 18) {
-                        $props[] = 'board';
-                    } elseif ($anyWall && $r < 22) {
                         $props[] = 'bench_long';
-                    } elseif ($r < 25 && !$nearSpawn) {
+                    }
+                } elseif ($type === 'exam') {
+                    if ($anyWall) {
+                        $props[] = $r < 28 ? 'bed_med' : ($r < 46 ? 'desk_monitor' : ($r < 60 ? 'cabinet' : ($r < 72 ? 'iv_stand' : ($r < 80 ? 'board' : null))));
+                    }
+                } elseif ($type === 'ward') {
+                    if ($anyWall) {
+                        $props[] = $r < 55 ? 'bed_med' : ($r < 75 ? 'iv_stand' : ($r < 82 ? 'cabinet' : null));
+                    } elseif ($r < 20) {
+                        $props[] = 'iv_stand';
+                    }
+                } else {
+                    // 長い細廊下
+                    if ($anyWall && $r < 10) {
+                        $props[] = 'painting';
+                    } elseif ($anyWall && $r < 16) {
+                        $props[] = 'board';
+                    } elseif ($anyWall && $r < 20) {
+                        $props[] = 'bench_long';
+                    } elseif ($r < 23 && !$nearSpawn && $up === null) {
                         $props[] = 'floor_hole';
-                    } elseif ($r < 28) {
+                    } elseif ($r < 26) {
                         $props[] = 'door_free';
                         $interact = ['kind' => 'door', 'label' => '[E] 扉を開ける'];
                     }
@@ -362,6 +486,10 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
 
     $fogTop = $wh >= FOG_TOP_H;
+    $noVisual = $info['outdoor'] || $area === 'pool' || $fogTop || $void;
+    if ($noVisual) {
+        $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
+    }
     return [
         'gx'        => $gx,
         'gz'        => $gz,
@@ -376,8 +504,8 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'isDoorway' => false,
         'zone'      => $zone,
         'fogTop'    => $fogTop,
-        // ビジュアル API の写真を置かない：屋外・プールと貯水池・天井の無い（白い霧の）区画
-        'noVisual'  => $info['outdoor'] || $area === 'pool' || $fogTop,
+        // ビジュアル API の写真を置かない：屋外・プールと貯水池・天井の無い（白い霧の）区画・2 層吹き抜け
+        'noVisual'  => $noVisual,
         'inRoom'    => false,
         'level'     => 1,
         'depth'     => 0,
@@ -393,5 +521,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'house'     => $house,
         'lightBad'  => $lightBad && !$cab,
         'lightOff'  => $lightOff && !$cab,
+        'up'        => $up === null ? null : $up + ['props' => reg_up_props($area, $up, intdiv($h, 7))],
+        'stair'     => $stairInfo === null ? null : ['dir' => $stairInfo[0], 'part' => $stairInfo[1]],
     ];
 }

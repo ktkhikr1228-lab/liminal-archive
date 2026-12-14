@@ -11,7 +11,7 @@
  *   （定期送信＋タブを閉じたとき sendBeacon）。フリーテキストは無い
  * - 階段だけの吹き抜け：上っても下りても同じ踊り場に戻される
  */
-import { createWorld, STAIR } from "./three_world.js";
+import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
 
 (function () {
   const boot = JSON.parse(document.getElementById("boot-data")?.textContent || "{}");
@@ -51,6 +51,8 @@ import { createWorld, STAIR } from "./three_world.js";
   let stepPhase = 0, stamina = 100, exhausted = false, sprinting = false;
   let paused = false, pausedAt = 0, modalOpen = false, bookOpen = false;
   let bobAmp = 0, eyeDrop = 0, stairRise = 0, fatigueLevel = 0;
+  // 2 層ブロック：足元の高さ（cm）。1 階 0・2 階 FLOOR_H、階段の上は進み具合で連続に変わる
+  let posY = 0, velY = 0, airborne = false, landDip = 0;
   let dogMode = false, dragging = false;
   const keys = new Set();
   let sealState = 0;          // 0：倉庫側 / 1：扉が閉まった / 2：壁になった
@@ -179,19 +181,82 @@ import { createWorld, STAIR } from "./three_world.js";
 
   // ---- 当たり判定 ----
   const cellAt = (x = camX, z = camZ) => cellMap.get(`${Math.floor(x / CS)},${Math.floor(z / CS)}`) || null;
-  function canStand(x, z) {
+
+  // 2 層ブロック（1 階 / 2 階）。足元が UPPER_Y 以上なら 2 階の壁・手すり・家具で判定する
+  const FLOOR_H = 360;               // 2 階の床の高さ（cm）。layout.php の FLOOR_H と揃える
+  const UPPER_Y = FLOOR_H - 60;
+  const STEP = 45;                   // 段差として上り下りできる高さ（cm）
+  const LANE_STAND = 50;             // 階段の中心線からこの距離までなら段の上に立てる（cm）
+  const LANE_SIDE = (STAIR_LANE * 100) / 2 + 40;   // 段の側面（体の半径ぶん外まで）
+  const OPP = { N: "S", S: "N", W: "E", E: "W" };
+  const DIRV = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+  // 階段のセル上の位置：hs = 段の高さ（cm）、u = 中心線からの横のずれ（cm）
+  function stairAt(c, x, z) {
+    const s = c.stair, fh = c.up?.floorH || FLOOR_H;
+    const lx = x - c.gx * CS, lz = z - c.gz * CS;
+    let t, u;
+    if (s.dir === "N") { t = 1 - lz / CS; u = lx - CS / 2; }
+    else if (s.dir === "S") { t = lz / CS; u = lx - CS / 2; }
+    else if (s.dir === "W") { t = 1 - lx / CS; u = lz - CS / 2; }
+    else { t = lx / CS; u = lz - CS / 2; }
+    t = Math.min(1, Math.max(0, t));
+    return { hs: ((s.part + t) * fh) / 2, u: Math.abs(u) };
+  }
+  // 2 階の高さでの壁（2 階の壁・手すり。手すりの欠け（gap）と階段の上り口（stair）は通れる）
+  function upperWalls(c) {
+    const out = {}, u = c.up;
+    for (const [dir, [dx, dz]] of Object.entries(DIRV)) {
+      const nu = cellMap.get(`${c.gx + dx},${c.gz + dz}`)?.up;
+      if (!u || !nu) { out[dir] = true; continue; }
+      if (u.kind === "deck") {
+        out[dir] = !!u.walls?.[dir] || (nu.kind !== "deck" && (u.rails?.[dir] || "rail") === "rail");
+      } else if (nu.kind === "deck") {
+        out[dir] = !!nu.walls?.[OPP[dir]] || (nu.rails?.[OPP[dir]] || "rail") === "rail";
+      } else {
+        out[dir] = false;
+      }
+    }
+    return out;
+  }
+  const wallsOf = (c, upper) => (upper ? upperWalls(c) : c.walls);
+  // 足元の床の高さ（cm）：1 階の床・2 階の床（今の高さから届く場合だけ）・階段の段
+  function groundAt(x, z, y) {
+    const c = cellAt(x, z);
+    if (!c) return 0;
+    let g = 0;
+    if (c.up?.kind === "deck" && y >= (c.up.floorH || FLOOR_H) - STEP) g = c.up.floorH || FLOOR_H;
+    if (c.stair) {
+      const { hs, u } = stairAt(c, x, z);
+      if (u < LANE_SIDE - 20 && hs <= y + STEP) g = Math.max(g, hs);
+    }
+    return g;
+  }
+  function canStand(x, z, y = posY) {
     const gx = Math.floor(x / CS), gz = Math.floor(z / CS);
     const cell = cellMap.get(`${gx},${gz}`);
     if (!cell) return false;
-    if (world.blocked(x, z)) return false;
+    const upper = y >= UPPER_Y;
+    if (world.blocked(x, z, upper ? 1 : 0)) return false;
+    if (cell.stair) {
+      // 段の正面は上れる高さまで。段の上にいる間は中心線から外れない（手すり）。横からは上れない
+      const { hs, u } = stairAt(cell, x, z);
+      if (u < LANE_STAND) { if (hs > y + STEP) return false; }
+      else if (y > STEP) return false;
+      else if (u < LANE_SIDE && hs > y + STEP) return false;
+    }
+    if (upper && !cell.up) return false;
+    const W = wallsOf(cell, upper);
     const margin = 52;
     const lx = x - gx * CS, lz = z - gz * CS;
-    if (cell.walls.N && lz < margin) return false;
-    if (cell.walls.S && lz > CS - margin) return false;
-    if (cell.walls.W && lx < margin) return false;
-    if (cell.walls.E && lx > CS - margin) return false;
+    if (W.N && lz < margin) return false;
+    if (W.S && lz > CS - margin) return false;
+    if (W.W && lx < margin) return false;
+    if (W.E && lx > CS - margin) return false;
     const nearN = lz < margin, nearS = lz > CS - margin, nearW = lx < margin, nearE = lx > CS - margin;
-    const wallAt = (dx, dz, side) => cellMap.get(`${gx + dx},${gz + dz}`)?.walls?.[side];
+    const wallAt = (dx, dz, side) => {
+      const n = cellMap.get(`${gx + dx},${gz + dz}`);
+      return n ? wallsOf(n, upper)[side] : undefined;
+    };
     const corner = (dx, dz, sx, sz) => !cellMap.has(`${gx + dx},${gz + dz}`)
       || wallAt(dx, 0, sz) || wallAt(0, dz, sx) || wallAt(dx, dz, sz === "N" ? "S" : "N") || wallAt(dx, dz, sx === "W" ? "E" : "W");
     if (nearN && nearW && corner(-1, -1, "W", "N")) return false;
@@ -266,11 +331,41 @@ import { createWorld, STAIR } from "./three_world.js";
     }
   }
 
+  // 足元の高さの更新：段・2 階の床へは滑らかに、手すりの欠けから踏み外したら重力で 1 階へ落ちる（エリアは変わらない）
+  function updateVertical(dt) {
+    const g = groundAt(camX, camZ, posY);
+    if (posY > g + STEP) {
+      airborne = true;
+      velY += 980 * dt;
+      posY = Math.max(g, posY - velY * dt);
+      // 壁際に落ちたら部屋の内側へ押し出す（着地後に壁の当たり判定へ食い込まないように）
+      if (!canStand(camX, camZ, Math.min(posY, UPPER_Y - 1))) {
+        const c = cellAt();
+        if (c) {
+          const tx = (c.gx + 0.5) * CS - camX, tz = (c.gz + 0.5) * CS - camZ, d = Math.hypot(tx, tz) || 1;
+          camX += (tx / d) * Math.min(d, 260 * dt);
+          camZ += (tz / d) * Math.min(d, 260 * dt);
+        }
+      }
+    }
+    if (posY <= g + STEP) {
+      if (airborne) {
+        // 着地：膝が沈む
+        airborne = false;
+        if (velY > 450) { landDip = Math.min(0.55, velY / 1600); playStep(1); }
+        velY = 0;
+      }
+      posY += (g - posY) * Math.min(1, dt * 16);
+      if (Math.abs(g - posY) < 0.5) posY = g;
+    }
+    landDip *= Math.max(0, 1 - dt * 5);
+  }
+
   // ---- カメラ・周囲の判定 ----
   function applyCamera() {
     const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
     const sway = settings.bob ? Math.sin(stepPhase / 2) * 1.2 * bobAmp : 0;
-    if (phase !== "intro" && phase !== "wake") world.setCamera(camX, camZ, camYaw, camPitch, bobV + rideShake(), sway, eyeDrop - stairRise);
+    if (phase !== "intro" && phase !== "wake") world.setCamera(camX, camZ, camYaw, camPitch, bobV + rideShake(), sway, eyeDrop - stairRise - posY / 100 + landDip);
     const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
     ensureChunkAround(gx, gz);
     const cell = cellMap.get(`${gx},${gz}`);
@@ -287,7 +382,7 @@ import { createWorld, STAIR } from "./three_world.js";
     // 周囲 3×3 から、正面が INTERACT_RANGE 以内の最寄りの対象
     activeInteract = null;
     activeInteractKey = "";
-    let best = INTERACT_RANGE;
+    let best = posY > 150 ? -1 : INTERACT_RANGE;   // 2 階・階段の上からは 1 階の物に手が届かない
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const key = `${gx + dx},${gz + dz}`;
@@ -338,7 +433,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (!entity.active || phase !== "play" || modalOpen || bookOpen || paused) return;
     const now = performance.now();
     const dist = Math.hypot(camX - entity.x, camZ - entity.z);
-    const sees = dist < ENTITY_DETECT && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
+    const sees = posY < 150 && dist < ENTITY_DETECT && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
     if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; }
     else if (entity.chasing) {
       if (!entity.lostAt) entity.lostAt = now;
@@ -351,7 +446,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (md > 40) { entity.x += (mx / md) * speed * dt; entity.z += (mz / md) * speed * dt; }
     world.setEntity(true, entity.x, entity.z);
     if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / 800)).toFixed(2);
-    if (dist < 85) startTransition("caught");
+    if (dist < 85 && posY < 100) startTransition("caught");
   }
   function hideEntity() {
     Object.assign(entity, { active: false, chasing: false, lastSeen: null });
@@ -378,6 +473,7 @@ import { createWorld, STAIR } from "./three_world.js";
     obs.areas.add(next);
     registerCells(cells);
     markFetched(0, 0, VIEW_RADIUS);
+    posY = 0; velY = 0; airborne = false; landDip = 0;
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
     world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
     updateVisibleChunks(0, 0);
@@ -487,6 +583,7 @@ import { createWorld, STAIR } from "./three_world.js";
       const ok = await loadArea(trans.next);
       if (!ok) { trans.failed = true; return; }
       camX = 0.5 * CS; camZ = 0.55 * CS; camYaw = 180; camPitch = 0;
+      posY = 0; velY = 0; airborne = false;
       trans.loaded = true;
     }, kind === "fall" ? 900 : 1400);
   }
@@ -1038,11 +1135,12 @@ import { createWorld, STAIR } from "./three_world.js";
       }
       bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
+      updateVertical(dt);
       updateStairs();
       applyCamera();
       // 床の穴：中心から 45cm 以内に踏み込むと落ちる
       const c = cellAt();
-      if (phase === "play" && c?.props?.includes("floor_hole")
+      if (phase === "play" && posY < 30 && c?.props?.includes("floor_hole")
         && Math.hypot(camX - (c.gx + 0.5) * CS, camZ - (c.gz + 0.5) * CS) < 45) startTransition("fall");
       updateEntity(dt);
     }
@@ -1058,8 +1156,8 @@ import { createWorld, STAIR } from "./three_world.js";
   // ?debug=1 のときだけ、検証用に状態を公開する
   if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
     world, cellMap, keys, entity, obs, obsId,
-    teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
-    state: () => ({ phase, area, paused, modalOpen, bookOpen, sealState, camX, camZ, camYaw, camPitch, stamina, exhausted, eyeDrop, stairRise,
+    teleport(x, z, yaw = camYaw, y = 0) { camX = x; camZ = z; camYaw = yaw; posY = y; velY = 0; airborne = false; applyCamera(); },
+    state: () => ({ phase, area, paused, modalOpen, bookOpen, sealState, camX, camZ, camYaw, camPitch, stamina, exhausted, eyeDrop, stairRise, posY, airborne,
       basement, indicatorNum, ride: !!ride, interact: activeInteract?.kind || null, interactKey: activeInteractKey,
       prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
     interact: () => triggerInteract(), setPaused: (p) => setPaused(p), startMovie, canStand, lineOfSight,
