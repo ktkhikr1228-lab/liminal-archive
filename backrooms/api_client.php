@@ -49,6 +49,83 @@ function http_get_json_cached(string $url, int $ttl = 0, array $headers = []): ?
     return $decoded;
 }
 
+/**
+ * 生のバイト列を取得（画像・ZIP・テキスト用）。失敗は null。
+ * $info に HTTP ステータス・Content-Type・リダイレクト先を返す（リダイレクトは自動では追わない）
+ */
+function http_get_raw(string $url, int $timeout, int $maxBytes, array $headers = [], ?array &$info = null): ?string
+{
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_USERAGENT      => API_USER_AGENT,
+        CURLOPT_HTTPHEADER     => $headers,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+        CURLOPT_MAXFILESIZE    => $maxBytes,
+    ]);
+    $body = curl_exec($ch);
+    $info = [
+        'status'   => (int)curl_getinfo($ch, CURLINFO_HTTP_CODE),
+        'type'     => (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE),
+        'location' => (string)curl_getinfo($ch, CURLINFO_REDIRECT_URL),
+    ];
+    if ($body === false || strlen($body) > $maxBytes) {
+        return null;
+    }
+    return $body;
+}
+
+/** 一時ファイルに書いてから rename（同時アクセスで読みかけのファイルを返さない） */
+function cache_put_atomic(string $file, string $data): void
+{
+    if (!is_dir(CACHE_DIR)) {
+        @mkdir(CACHE_DIR, 0775, true);
+    }
+    $tmp = $file . '.' . getmypid() . '.' . mt_rand() . '.tmp';
+    if (@file_put_contents($tmp, $data) !== false) {
+        @rename($tmp, $file);
+    }
+}
+
+/**
+ * JSON API をキャッシュ付きで取得。TTL 切れなら取り直し、失敗したら古いキャッシュを返す。
+ * 取り直しは 1 プロセスだけ（ロックを取れなかったプロセスは古いキャッシュをそのまま返す）
+ */
+function cached_json_stale(string $url, int $ttl, array $headers = []): ?array
+{
+    $file = CACHE_DIR . '/http_' . sha1($url) . '.json';
+    $stale = null;
+    if (is_file($file)) {
+        $stale = json_decode((string)file_get_contents($file), true);
+        if (is_array($stale) && filemtime($file) >= time() - $ttl) {
+            return $stale;
+        }
+    }
+    if (!is_dir(CACHE_DIR)) {
+        @mkdir(CACHE_DIR, 0775, true);
+    }
+    $lock = @fopen($file . '.lock', 'c');
+    if ($lock && !flock($lock, LOCK_EX | LOCK_NB)) {
+        fclose($lock);
+        return is_array($stale) ? $stale : null;
+    }
+    $body = http_get_raw($url, API_TIMEOUT + 2, 4 * 1024 * 1024, $headers, $info);
+    $data = ($body !== null && $info['status'] >= 200 && $info['status'] < 300) ? json_decode($body, true) : null;
+    if (is_array($data)) {
+        cache_put_atomic($file, json_encode($data, JSON_UNESCAPED_UNICODE));
+    } elseif (is_file($file)) {
+        @touch($file, time() - $ttl + 600); // 失敗時は 10 分後まで再試行しない
+    }
+    if ($lock) {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+    return is_array($data) ? $data : (is_array($stale) ? $stale : null);
+}
+
 function http_get_json(string $url, array $headers = []): ?array
 {
     return http_get_json_cached($url, 0, $headers);

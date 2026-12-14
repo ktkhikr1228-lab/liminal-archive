@@ -1,16 +1,20 @@
 <?php
 declare(strict_types=1);
 
+date_default_timezone_set('Asia/Tokyo');
+
 // Pexels APIキー（任意。未設定でも Poly Haven / CSS フォールバックで動作）
 define('PEXELS_API_KEY', getenv('PEXELS_API_KEY') ?: '');
 
 // 通信設定
 define('API_TIMEOUT', 4);
-define('API_USER_AGENT', 'LiminalArchive/2.0 (https://github.com/ktkhikr1228-lab/WebAPI; university project)');
+define('API_USER_AGENT', 'LiminalArchive/2.0 (https://github.com/ktkhikr1228-lab/liminal-archive)');
 
 // キャッシュ・共有データ保存先
 define('CACHE_DIR', __DIR__ . '/cache');
 define('TRACES_FILE', CACHE_DIR . '/explorer_traces.json');
+// テスターの自動観測記録（api_log.php）。Cloud Run のコンテナ内ファイルなので、インスタンスが入れ替わると消える
+define('OBS_FILE', CACHE_DIR . '/observations.json');
 
 // Backrooms Wiki (MediaWiki API)
 define('BACKROOMS_API_URL', 'https://backrooms.fandom.com/api.php');

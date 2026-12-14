@@ -2,16 +2,9 @@
   --ink: #ece6cc;
   --muted: #ada582;
   --accent: #e0c568;
-  --panel-bg: rgba(12, 13, 10, 0.8);
   --border: rgba(224, 197, 104, 0.35);
-
-  --cam-x: 0px;
-  --cam-z: 0px;
-  --cam-yaw: 0deg;
-  --cam-pitch: 0deg;
-  --cam-bob: 0px;
-  --fov: 580px;
-  --depth-dark: 0;
+  --paper: #efe6cf;
+  --paper-ink: #2b241b;
 }
 
 * { box-sizing: border-box; }
@@ -22,505 +15,89 @@ html, body {
   width: 100%;
   height: 100vh;
   overflow: hidden;
-  background: #0a0b08;
+  background: #050505;
   color: var(--ink);
-  font-family: "Consolas", "Courier New", "Yu Gothic UI", monospace;
+  font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
 }
 
 .hidden { display: none !important; }
 
-/* ====== 0. オープニング（背後は Three.js のライブ描画。ここは周辺を暗く落とすだけ） ====== */
+/* ====== 0. 導入ムービー：画面を塞がない短い一文と、始めるためのクリック（音と視点のロックに必要） ====== */
 .opening-stage {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background:
-    radial-gradient(ellipse 60% 70% at 50% 42%, rgba(0,0,0,0) 0%, rgba(0,0,0,.35) 60%, rgba(0,0,0,.82) 100%),
-    linear-gradient(180deg, rgba(0,0,0,.35) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 62%, rgba(0,0,0,.6) 100%);
-  overflow: hidden;
-  transition: opacity 0.9s ease, background 1.4s ease;
+  position: fixed; inset: 0; z-index: 40; cursor: pointer;
+  background: radial-gradient(ellipse 70% 70% at 50% 45%, rgba(0,0,0,0) 0%, rgba(0,0,0,.45) 70%, rgba(0,0,0,.85) 100%);
+  transition: background 2.4s ease;
 }
-.opening-stage.entering { opacity: 0.25; }
-.opening-stage.fade-out { opacity: 0; pointer-events: none; }
-.opening-stage.entering .opening-ui { opacity: 0; transform: translate(-50%, 14px); }
-/* オープニング中はゲームの HUD を隠す */
+.opening-stage.playing { cursor: none; background: transparent; }
+.op-caption {
+  position: fixed; left: 28px; bottom: 30px; max-width: min(520px, 80vw); margin: 0;
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+  font-size: 0.95rem; line-height: 1.8; color: rgba(239,230,207,.86);
+  text-shadow: 0 1px 4px rgba(0,0,0,.9);
+  transition: opacity 1.6s ease;
+}
+.op-caption.gone { opacity: 0; }
+.op-time { display: block; font-size: 0.72rem; letter-spacing: 0.18em; color: rgba(239,230,207,.5); }
+.op-hint {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0;
+  font-size: 0.72rem; letter-spacing: 0.32em; color: rgba(239,230,207,.55);
+  animation: breathe 2.6s ease-in-out infinite;
+}
+.opening-stage.playing .op-hint { display: none; }
 body.in-opening .crosshair, body.in-opening .interact-prompt { opacity: 0; pointer-events: none; }
-.op-title {
-  margin: 0 0 6px; font-size: 1.5rem; letter-spacing: 0.32em; font-weight: 700; color: #efe6cf;
-  text-shadow: 0 0 18px rgba(255,240,200,.18);
-}
 
-.opening-ui {
-  position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%);
-  width: min(640px, 92vw);
-  background: rgba(10, 11, 9, 0.62);
-  border: 1px solid rgba(255,255,255,.12);
-  padding: 18px 22px; text-align: center; backdrop-filter: blur(3px);
-  transition: opacity 0.6s ease, transform 0.6s ease;
-}
-.op-loc { font-size: 0.72rem; color: var(--accent); letter-spacing: 0.12em; margin-bottom: 6px; }
-.op-caption { margin: 0 0 14px; font-size: 0.92rem; line-height: 1.6; }
-.op-btns { display: flex; justify-content: center; gap: 10px; }
-.op-hint { margin: 12px 0 0; font-size: 0.7rem; color: rgba(239,230,207,.55); letter-spacing: 0.06em; }
+/* ====== Three.js ビューポート ====== */
+.viewport { position: fixed; inset: 0; z-index: 1; overflow: hidden; cursor: crosshair; transition: filter 0.3s ease; }
+.three-canvas { display: block; width: 100%; height: 100%; }
 
-/* ====== 屋外用の空背景 ====== */
-.sky-backdrop {
-  position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  background: #0d0e0a; transition: background 0.8s ease;
-}
-body[data-biome="parking"] .sky-backdrop {
-  background: linear-gradient(180deg, #060913 0%, #111827 52%, #1f2937 100%);
-}
-body[data-biome="dreamcore"] .sky-backdrop {
-  background: linear-gradient(180deg, #38bdf8 0%, #93c5fd 48%, #e0f2fe 78%, #fde68a 100%);
-}
-body[data-biome="dreamcore"][data-sky="rain"] .sky-backdrop,
-body[data-biome="dreamcore"][data-sky="storm"] .sky-backdrop {
-  background: linear-gradient(180deg, #f472b6 0%, #fb923c 48%, #fde68a 90%);
-}
-.sky-moon {
-  position: absolute; top: 14%; right: 20%; font-size: 3.4rem;
-  opacity: 0; filter: drop-shadow(0 0 24px rgba(255,250,200,.75));
-  transition: opacity 0.8s ease;
-}
-body[data-biome="parking"] .sky-moon { opacity: 0.85; }
-
-/* ====== CSS 3D ビューポート ====== */
-.viewport {
-  position: fixed; inset: 0; z-index: 1;
-  perspective: var(--fov);
-  perspective-origin: 50% 50%;
-  overflow: hidden; cursor: crosshair;
-  transition: perspective 0.18s ease, filter 0.3s ease;
-}
-body.is-zooming .viewport { --fov: 960px; }
-
-.world {
-  position: absolute; left: 50%; top: 50%; width: 0; height: 0;
-  transform-style: preserve-3d;
-  transform:
-    translateZ(var(--fov))
-    rotateX(var(--cam-pitch))
-    rotateY(var(--cam-yaw))
-    translate3d(calc(var(--cam-x) * -1), var(--cam-bob), calc(var(--cam-z) * -1));
-}
-
-#chunk-root {
-  position: absolute;
-  width: 0;
-  height: 0;
-  transform-style: preserve-3d;
-}
-
-.plane {
-  position: absolute;
-  transform-style: preserve-3d;
-  backface-visibility: visible;
-}
-
-/* ====== 各セル床・天井・厚みのある壁 ====== */
-.c-floor {
-  width: 342px; height: 342px; margin: -171px 0 0 -171px;
-  background: repeating-linear-gradient(90deg, rgba(0,0,0,.14) 0 2px, transparent 2px 48px),
-              repeating-linear-gradient(0deg, rgba(0,0,0,.14) 0 2px, transparent 2px 48px), #4a4326;
-}
-.c-ceil {
-  width: 342px; height: 342px; margin: -171px 0 0 -171px;
-  background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 2px, transparent 2px 70px), #3e3820;
-  display: flex; align-items: center; justify-content: center;
-}
-.c-light {
-  width: 115px; height: 48px;
-  background: #fffbe0;
-  box-shadow: 0 0 38px 10px rgba(255, 248, 190, 0.65);
-}
-.c-light.bad { animation: flicker 2.4s infinite; }
-
-/* 厚みのある壁（前面・裏面・端面で立体感を出す） */
-.c-wall {
-  width: 344px; margin-left: -172px;
-  background:
-    repeating-linear-gradient(90deg, rgba(105,94,44,.32) 0 16px, rgba(182,166,86,.14) 16px 32px),
-    linear-gradient(180deg, #867b41 0%, #a59855 45%, #6e6433 90%, #2a2512 100%);
-  box-shadow: inset 0 0 42px rgba(0,0,0,.55);
-  border-left: 8px solid rgba(30, 26, 12, 0.55);
-  border-right: 8px solid rgba(30, 26, 12, 0.55);
-}
-
-/* 部屋⇔廊下の境目の垂れ壁（アーチ） */
-.c-header {
-  width: 340px; height: 74px; margin: -37px 0 0 -170px;
-  background: linear-gradient(180deg, #5d552c, #3b3519);
-  border-bottom: 5px solid #221e0e;
-}
-.cell-poolrooms .c-header {
-  height: 110px; margin-top: -55px;
-  background: radial-gradient(circle at 50% 100%, transparent 48%, #d8f3f8 50%, #99e2ec 100%);
-  border-bottom: none;
-}
-
-/* ====== 7 バイオームの質感差別化 ====== */
-.cell-poolrooms .c-floor {
-  background: repeating-linear-gradient(90deg, rgba(255,255,255,.22) 0 2px, transparent 2px 28px),
-              repeating-linear-gradient(0deg, rgba(255,255,255,.22) 0 2px, transparent 2px 28px), #0284c7;
-}
-.cell-poolrooms .c-wall {
-  background: repeating-linear-gradient(90deg, rgba(14,116,144,.22) 0 2px, transparent 2px 24px),
-              repeating-linear-gradient(0deg, rgba(14,116,144,.22) 0 2px, transparent 2px 24px),
-              linear-gradient(180deg, #ecfeff 0%, #bae6fd 58%, #38bdf8 98%);
-}
-.cell-poolrooms .c-light { background: #ecfeff; box-shadow: 0 0 48px 14px rgba(103,232,249,.75); }
-
-/* プール実水面（2層スクロール＋Poly Haven テクスチャ対応） */
-.c-water {
-  width: 344px; height: 344px; margin: -172px 0 0 -172px;
-  background-color: rgba(34, 211, 238, 0.34);
-  background-image:
-    var(--water-tex, radial-gradient(circle at 30% 30%, rgba(255,255,255,.26), transparent 55%)),
-    repeating-linear-gradient(45deg, rgba(255,255,255,.14) 0 10px, transparent 10px 28px);
-  background-size: 180px 180px;
-  box-shadow: inset 0 0 28px rgba(8, 145, 178, 0.45);
-  animation: waterFlow 8s linear infinite;
-}
-
-.cell-suburbia .c-floor { background: #3f3b33; }
-.cell-suburbia .c-wall  { background: linear-gradient(180deg, #d6cfc2 0%, #bfb5a2 65%, #7d7465 100%); }
-.cell-suburbia .c-ceil  { background: #2d2924; }
-
-.cell-mall .c-floor {
-  background: repeating-linear-gradient(45deg, rgba(255,255,255,.08) 0 24px, transparent 24px 48px), #2d2133;
-}
-.cell-mall .c-wall {
-  background: repeating-linear-gradient(90deg, rgba(244,114,182,.18) 0 4px, transparent 4px 64px),
-              linear-gradient(180deg, #3c2742 0%, #56375e 50%, #241629 100%);
-}
-.cell-mall .c-light { background: #fbcfe8; box-shadow: 0 0 46px 12px rgba(244,114,182,.7); }
-
-.cell-library .c-floor { background: repeating-linear-gradient(90deg, rgba(0,0,0,.22) 0 3px, transparent 3px 34px), #3b2618; }
-.cell-library .c-wall  { background: linear-gradient(180deg, #4a2e1b 0%, #633d24 55%, #2b190d 100%); }
-.cell-library .c-light { background: #fef08a; box-shadow: 0 0 42px 10px rgba(250,204,21,.6); }
-
-.cell-parking .c-floor {
-  background:
-    linear-gradient(90deg, transparent 48%, rgba(255,255,255,.45) 48% 52%, transparent 52%),
-    #1c2026;
-}
-.cell-parking .c-wall {
-  background: linear-gradient(180deg, #4b5563 0%, #374151 70%, #1f2937 100%);
-}
-
-.cell-dreamcore .c-floor {
-  background: repeating-linear-gradient(0deg, rgba(0,0,0,.06) 0 2px, transparent 2px 18px), #4d7c3f;
-}
-.cell-dreamcore .c-wall {
-  background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 70%, #94a3b8 100%);
-}
-
-/* ====== エリア固有 3D オブジェクト ====== */
-/* 4面四角柱 */
-.prop-pillar-f {
-  width: 68px; margin-left: -34px;
-  background: linear-gradient(180deg, #6b6132, #8c8044, #322d16);
-  box-shadow: inset 0 0 18px rgba(0,0,0,.55);
-}
-
-/* 窓（向かいの廃墟＋現実天気＋隙間の怪物シルエット！） */
-.prop-window {
-  width: 170px; height: 150px; margin: -75px 0 0 -85px;
-  border: 10px solid #2b2819;
-  background: linear-gradient(180deg, #1e293b 0%, #334155 42%, #090d16 100%);
-  overflow: hidden;
-  box-shadow: inset 0 0 30px rgba(0,0,0,.85);
-}
-.win-ruin {
-  position: absolute; bottom: 0; left: 8px; right: 8px; height: 64%;
-  background: repeating-linear-gradient(90deg, #0f172a 0 18px, #1e293b 18px 26px);
-  border-top: 3px solid #334155;
-}
-.win-monster {
-  position: absolute; bottom: 0; left: 50%; width: 28px; height: 82px;
-  margin-left: -14px; background: #020305; border-radius: 12px 12px 0 0;
-  box-shadow: 0 0 14px rgba(0,0,0,.95);
-}
-.win-monster::after {
-  content: ""; position: absolute; top: 14px; left: 10px; width: 6px; height: 6px;
-  border-radius: 50%; background: #fef08a; box-shadow: 0 0 10px #fef08a;
-  animation: eyeBlink 4.2s infinite;
-}
-
-/* 額縁絵画（Met Museum API） */
-.prop-painting {
-  width: 118px; height: 92px; margin: -46px 0 0 -59px;
-  border: 7px solid #5c3d1e;
-  background: var(--art-tex, linear-gradient(135deg, #334155, #1e293b)) center/cover;
-  transform-origin: center;
-  box-shadow: 0 10px 22px rgba(0,0,0,.6);
-}
-
-/* 光る自動販売機 */
-.prop-vending {
-  width: 96px; height: 195px; margin: -97px 0 0 -48px;
-  background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 58%, #334155 100%);
-  border: 4px solid #1e293b;
-  box-shadow: 0 0 32px rgba(226, 232, 240, 0.5);
-  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
-  padding: 12px 6px; color: #b91c1c; font-weight: 900; font-size: 0.65rem;
-}
-.vend-slot { width: 72%; height: 28px; background: #090b10; border: 2px solid #475569; }
-
-/* アーケード筐体（ゲームの台） */
-.prop-arcade {
-  width: 108px; height: 195px; margin: -97px 0 0 -54px;
-  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
-  border: 4px solid #22d3ee;
-  box-shadow: 0 0 38px rgba(34, 211, 238, 0.7);
-  display: flex; flex-direction: column; align-items: center; padding: 10px 6px;
-  color: #ecfeff; text-align: center;
-}
-.arc-screen {
-  width: 88%; height: 74px; background: radial-gradient(circle, #0891b2, #082f49);
-  border: 3px solid #67e8f9; display: flex; align-items: center; justify-content: center;
-  font-size: 0.6rem; font-weight: 800; margin-bottom: 8px;
-}
-
-/* 民家の玄関＋温かいポーチ灯（Indoor Suburbia） */
-.prop-porch {
-  width: 120px; height: 220px; margin: -110px 0 0 -60px;
-  background: linear-gradient(180deg, #5c3a21, #3e2514);
-  border: 6px solid #ede9df;
-  box-shadow: 0 -24px 42px rgba(251, 146, 60, 0.55);
-  display: flex; align-items: flex-start; justify-content: center; padding-top: 10px;
-}
-.porch-lamp {
-  width: 24px; height: 24px; border-radius: 50%;
-  background: #fed7aa; box-shadow: 0 0 28px 10px rgba(251, 146, 60, 0.8);
-}
-
-/* 図書館の木製本棚 */
-.prop-bookshelf {
-  width: 170px; height: 240px; margin: -120px 0 0 -85px;
-  background:
-    repeating-linear-gradient(0deg, #3b2212 0 8px, transparent 8px 46px),
-    repeating-linear-gradient(90deg, #7f1d1d 0 12px, #1e3a8a 12px 22px, #14532d 22px 34px, #78350f 34px 48px);
-  border: 8px solid #2b180c;
-  box-shadow: inset 0 0 24px rgba(0,0,0,.6);
-}
-
-/* モールのシャッター・ネオン */
-.prop-shutter {
-  width: 220px; height: 220px; margin: -110px 0 0 -110px;
-  background: repeating-linear-gradient(0deg, #475569 0 12px, #334155 12px 15px);
-  border: 5px solid #1e293b;
-  display: flex; align-items: center; justify-content: center;
-  color: #f472b6; font-weight: 900; font-size: 1rem;
-  text-shadow: 0 0 14px #f472b6;
-}
-
-/* プール小物・駐車場小物・ドリームコア小物 */
-.prop-float {
-  width: 84px; height: 84px; margin: -42px 0 0 -42px;
-  border-radius: 50%; border: 20px solid #fb7185;
-  box-shadow: 0 0 16px rgba(251,113,133,.5);
-}
-.prop-ladder {
-  width: 54px; height: 150px; margin: -75px 0 0 -27px;
-  border-left: 6px solid #e2e8f0; border-right: 6px solid #e2e8f0;
-  background: repeating-linear-gradient(0deg, #cbd5e1 0 6px, transparent 6px 30px);
-}
-.prop-lamp {
-  width: 14px; height: 260px; margin: -130px 0 0 -7px;
-  background: #334155; display: flex; justify-content: center;
-}
-.prop-lamp::before {
-  content: ""; width: 42px; height: 18px; background: #fef08a;
-  box-shadow: 0 0 55px 18px rgba(254, 240, 138, 0.75);
-}
-.prop-cone {
-  width: 0; height: 0; margin: -28px 0 0 -20px;
-  border-left: 20px solid transparent; border-right: 20px solid transparent;
-  border-bottom: 52px solid #f97316;
-}
-.prop-full {
-  width: 130px; height: 64px; margin: -32px 0 0 -65px;
-  background: #090b10; border: 3px solid #ef4444;
-  color: #ef4444; font-weight: 900; font-size: 0.9rem;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 0 26px rgba(239,68,68,.75);
-}
-.prop-doorframe {
-  width: 120px; height: 230px; margin: -115px 0 0 -60px;
-  border: 14px solid #ffffff; border-bottom: none;
-  box-shadow: 0 0 36px rgba(255,255,255,.55);
-}
-.prop-escape {
-  width: 120px; height: 230px; margin: -115px 0 0 -60px;
-  background: radial-gradient(circle, #ffffff, #fde047 50%, #3b3516 100%);
-  border: 5px solid #fef08a; box-shadow: 0 0 65px rgba(254,240,138,.9);
-  display: flex; align-items: center; justify-content: center; text-align: center;
-  color: #18181b; font-weight: 900; font-size: 0.78rem;
-}
-
-/* ====== 2.5〜3m エンティティ（融合体 / 規制モード巨大犬） ====== */
-.entity-actor {
-  width: 150px; height: 290px; margin: -145px 0 0 -75px;
-  display: flex; align-items: flex-end; justify-content: center;
-  pointer-events: none;
-}
-.entity-horror {
-  width: 105px; height: 280px; position: relative;
-  display: flex; flex-direction: column; align-items: center;
-  animation: limpWalk 1.1s ease-in-out infinite;
-}
-.ent-head {
-  width: 58px; height: 66px; border-radius: 44% 48% 40% 42%;
-  background: radial-gradient(circle at 40% 35%, #52525b, #09090b);
-  border: 2px dashed #991b1b;
-  position: relative;
-}
-.ent-eye {
-  position: absolute; top: 24px; left: 22px; width: 12px; height: 12px;
-  border-radius: 50%; background: #fef08a;
-  box-shadow: 0 0 18px 6px rgba(254, 240, 138, 0.9);
-}
-.ent-torso {
-  width: 82px; height: 195px; margin-top: -6px;
-  background: linear-gradient(160deg, #27272a 0%, #18181b 50%, #3f3f46 100%);
-  border-radius: 18px 26px 8px 12px;
-  box-shadow: 0 0 36px rgba(0, 0, 0, 0.95);
-  position: relative;
-}
-.ent-stitch {
-  position: absolute; inset: 14px 36px; border-left: 3px dashed #dc2626;
-}
-.ent-pipe {
-  position: absolute; right: -14px; top: 44px; width: 14px; height: 140px;
-  background: linear-gradient(90deg, #78716c, #292524); transform: rotate(12deg);
-}
-
-.entity-dog { display: none; flex-direction: column; align-items: center; }
-body[data-mode="dog"] .entity-horror { display: none; }
-body[data-mode="dog"] .entity-dog { display: flex; animation: dogBounce 0.6s ease-in-out infinite alternate; }
-.dog-photo {
-  width: 210px; height: 220px; border-radius: 24px;
-  background: var(--dog-tex, radial-gradient(circle, #fde68a, #f59e0b)) center/cover;
-  border: 5px solid #f472b6;
-  box-shadow: 0 0 42px rgba(244, 114, 182, 0.8);
-}
-.dog-tag {
-  margin-top: 6px; background: #ec4899; color: #fff; font-size: 0.72rem;
-  font-weight: 800; padding: 2px 8px; border-radius: 999px;
-}
-
-/* ====== オーバーレイ・HUD ====== */
-/* クリーンな写真寄り：懐中電灯 ON 時の周辺減光はレンズの自然な落ち込み程度に */
-.flashlight-overlay {
-  position: fixed; inset: 0; z-index: 4; pointer-events: none;
-  background: radial-gradient(circle at 50% 50%, transparent 45%, rgba(0,0,0,0.1) 75%, rgba(0,0,0,0.28) 100%);
-  transition: background 0.25s ease;
-}
-body.light-off .flashlight-overlay {
-  background: radial-gradient(circle at 50% 50%, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.92) 85%);
-}
-body[data-biome="dreamcore"] .flashlight-overlay { background: none; }
-
+/* ====== 画面効果（HUD ではない）：接近の脈動・周辺減光・疲労・暗転・まぶた ====== */
 .danger-pulse {
   position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0;
   box-shadow: inset 0 0 110px 28px rgba(239, 68, 68, 0.85);
   transition: opacity 0.2s ease;
 }
-body[data-mode="dog"] .danger-pulse {
-  box-shadow: inset 0 0 110px 28px rgba(244, 114, 182, 0.85);
-}
-
-/* VHS 走査線は外した（クリーン路線）。要素は残し、深層演出などで再利用できるようにしておく */
-.scanlines {
-  position: fixed; inset: 0; z-index: 6; pointer-events: none;
-  display: none;
-}
+body[data-mode="dog"] .danger-pulse { box-shadow: inset 0 0 110px 28px rgba(244, 114, 182, 0.85); }
 .vignette {
   position: fixed; inset: 0; z-index: 7; pointer-events: none;
   background: radial-gradient(circle, transparent 62%, rgba(0,0,0,.22) 100%);
 }
-/* 中央の小さな白い点（照準）。一時停止中は隠す */
+.fatigue {
+  position: fixed; inset: 0; z-index: 8; pointer-events: none; opacity: 0;
+  background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%);
+}
+.blackout {
+  position: fixed; inset: 0; z-index: 25; pointer-events: none; opacity: 0;
+  background: #000; transition: opacity 0.35s ease;
+  display: flex; align-items: center; justify-content: center; padding: 0 10vw;
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+  color: rgba(239,230,207,.7); font-size: 0.95rem; letter-spacing: 0.08em; text-align: center;
+}
+.blackout.on { opacity: 1; }
+.blackout.slow { transition: opacity 0.9s ease; }
+/* まぶた（上下の黒い幕）：shut で閉じ、opening でゆっくり開く */
+.eyelids { position: fixed; inset: 0; z-index: 24; pointer-events: none; }
+.eyelids::before, .eyelids::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 51%; background: #000;
+  transition: transform 0.12s ease-in;
+}
+.eyelids::before { top: 0; transform: translateY(-100%); border-radius: 0 0 50% 50% / 0 0 18% 18%; }
+.eyelids::after { bottom: 0; transform: translateY(100%); border-radius: 50% 50% 0 0 / 18% 18% 0 0; }
+.eyelids.shut::before, .eyelids.shut::after { transform: translateY(0); }
+.eyelids.opening::before { animation: lidUp 2.4s ease-out forwards; }
+.eyelids.opening::after { animation: lidDown 2.4s ease-out forwards; }
+
+/* ====== プレイ中の表示は、中央の点と [E] の案内だけ ====== */
 .crosshair {
   position: fixed; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
   z-index: 9; pointer-events: none; border-radius: 50%;
   background: rgba(255,255,255,.72); box-shadow: 0 0 2px rgba(0,0,0,.6);
 }
-body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
-/* 疲労：画面の隅がごくわずかに暗く脈打つ（opacity は app.js が動かす） */
-.fatigue {
-  position: fixed; inset: 0; z-index: 8; pointer-events: none; opacity: 0;
-  background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%);
-}
-
-.vhs-hud {
-  position: fixed; top: 0; left: 0; right: 0; z-index: 12;
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-  padding: 9px 14px; font-size: 0.75rem; letter-spacing: 0.08em;
-  text-shadow: 0 1px 6px rgba(0,0,0,.95); pointer-events: none;
-}
-.rec { color: #ef4444; font-weight: 800; animation: blink 1.2s steps(2,start) infinite; }
-.clock.reversing { color: #f87171; text-shadow: 0 0 10px rgba(248,113,113,.9); }
-
-.hud-panel {
-  position: fixed; top: 40px; left: 14px; z-index: 12;
-  width: min(390px, calc(100vw - 28px));
-  background: var(--panel-bg); border: 1px solid var(--border);
-  padding: 10px 12px; backdrop-filter: blur(4px);
-}
-.hud-panel.collapsed .hud-body { display: none; }
-.hud-panel.collapsed { width: auto; padding: 5px 8px; }
-.terminal-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.7rem; }
-.badge { padding: 2px 6px; border: 1px solid var(--accent); color: var(--accent); font-weight: 700; }
-.meta-inline { color: var(--muted); flex: 1; }
-.level-title { margin: 7px 0 4px; font-size: 1rem; color: var(--accent); }
-.report-text { margin: 0 0 8px; font-size: 0.75rem; line-height: 1.55; max-height: 92px; overflow-y: auto; }
-.api-pills { display: flex; flex-wrap: wrap; gap: 4px; }
-.api-pills span { font-size: 0.62rem; padding: 1px 5px; background: #1e2430; color: #93c5fd; border-radius: 3px; }
-
-.quick-bar {
-  position: fixed; top: 40px; right: 14px; z-index: 12;
-  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 440px;
-}
-.quick-items { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-/* 既定は折りたたみ：画面に出るのは小さな「⚙ メニュー」だけ */
-.quick-bar.collapsed .quick-items { display: none; }
-.quick-bar.collapsed .btn-menu { opacity: 0.62; }
-.quick-bar.collapsed .btn-menu:hover { opacity: 1; }
-.btn-chip, .btn-mini, .btn-main, .btn-sub {
-  font-family: inherit; cursor: pointer; border-radius: 4px; font-weight: 700;
-}
-.btn-chip {
-  background: rgba(12,15,20,.84); color: var(--ink); border: 1px solid var(--border);
-  padding: 6px 10px; font-size: 0.72rem; text-decoration: none;
-}
-.btn-chip:hover { border-color: var(--accent); color: var(--accent); }
-.btn-chip.btn-danger { border-color: #f43f5e; color: #fda4af; }
-.btn-mini { background: transparent; color: var(--accent); border: 1px solid var(--border); font-size: 0.68rem; padding: 2px 7px; }
-.btn-main { background: var(--accent); color: #12120c; border: none; padding: 9px 16px; font-size: 0.84rem; }
-.btn-sub { background: #1e2430; color: var(--ink); border: 1px solid var(--border); padding: 9px 14px; font-size: 0.82rem; }
-
-.bottom-bar {
-  position: fixed; bottom: 12px; left: 14px; right: 14px; z-index: 12;
-  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px;
-  pointer-events: none;
-}
-.stamina-wrap { width: 210px; background: rgba(12,13,10,.78); border: 1px solid var(--border); padding: 6px 8px; }
-.stamina-label { font-size: 0.66rem; color: var(--muted); display: block; margin-bottom: 4px; }
-.stamina-track { height: 7px; background: #1f2937; overflow: hidden; }
-.stamina-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #22d3ee, #fde047); transition: width 0.08s linear; }
-.ctrl-hint {
-  font-size: 0.7rem; background: rgba(12,13,10,.78); border: 1px solid var(--border);
-  padding: 6px 10px; color: var(--ink);
-}
-
-/* [E] の案内：中央の点のすぐ下に、控えめな白文字だけ */
 .interact-prompt {
   position: fixed; left: 50%; top: calc(50% + 26px); transform: translateX(-50%); z-index: 13;
   color: rgba(255,255,255,.82); font-size: 0.8rem; letter-spacing: 0.06em; white-space: nowrap;
   text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 10px rgba(0,0,0,.7); pointer-events: none;
 }
+body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 
 /* ====== 一時停止メニュー ====== */
 .pause-menu {
@@ -550,33 +127,69 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 .set-row span { width: 3.2em; text-align: right; color: rgba(239,230,207,.65); font-size: 0.72rem; }
 .pause-credits { margin-top: 16px; font-size: 0.6rem; line-height: 1.5; color: rgba(239,230,207,.38); }
 
-/* 文字化け断片：視界の中央を塞がないよう左下（スタミナバーの上）に小さく出す。クリック・Pointer Lock は素通し */
-.glitch-toast {
-  position: fixed; left: 14px; bottom: 64px; z-index: 11;
-  max-width: min(340px, 60vw); padding: 6px 10px;
-  background: rgba(10,10,8,.6); border-left: 3px solid #ef4444;
-  font-size: 0.74rem; line-height: 1.45;
-  pointer-events: none !important; user-select: none; opacity: 0;
-  text-shadow: 1px 0 rgba(239,68,68,.75), -1px 0 rgba(34,211,238,.6);
-  transition: opacity 0.3s ease;
+/* ====== 本：生成り紙の見開き（縦書き・明朝体）、右下にステータスの印 ====== */
+.book-modal {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(4, 4, 3, 0.62); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
 }
-.glitch-toast.show { opacity: 0.85; }
-
-/* 開始直後の目標表示（数秒でフェードアウト） */
-.objective-toast {
-  position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 11;
-  padding: 6px 16px; background: rgba(10,10,8,.62); border-bottom: 1px solid var(--accent);
-  color: var(--ink); font-size: 0.86rem; letter-spacing: 0.08em; white-space: nowrap;
-  pointer-events: none; user-select: none; opacity: 0; transition: opacity 0.8s ease;
+.book-spread {
+  position: relative; width: min(980px, 94vw); height: min(560px, 80vh);
+  padding: 46px 52px 54px;
+  background:
+    linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.05) 46%, rgba(70,50,20,.28) 49.6%, rgba(255,255,255,.18) 50%, rgba(70,50,20,.24) 50.4%, rgba(0,0,0,.05) 54%, rgba(0,0,0,0) 100%),
+    radial-gradient(ellipse at 30% 20%, rgba(255,255,255,.35), rgba(0,0,0,0) 60%),
+    var(--paper);
+  color: var(--paper-ink);
+  box-shadow: 0 30px 80px rgba(0,0,0,.65), inset 0 0 60px rgba(120,90,40,.22);
+  font-family: "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+  border-radius: 3px;
 }
-.objective-toast.show { opacity: 1; }
+.book-text {
+  writing-mode: vertical-rl; height: 100%; overflow: hidden;
+  line-height: 1.95; font-size: 1.02rem; letter-spacing: 0.06em;
+}
+.book-title { margin: 0 0 0 1.4em; font-size: 1.32rem; font-weight: 600; letter-spacing: 0.14em; }
+.book-author { margin: 0 0 0 2.2em; padding-top: 6em; font-size: 0.9rem; color: #5a4b38; }
+.book-body { margin: 0; white-space: pre-wrap; text-indent: 1em; }
+.book-source {
+  position: absolute; left: 52px; bottom: 20px; font-size: 0.68rem; letter-spacing: 0.08em; color: #7a6a52;
+}
+.book-stamp {
+  position: absolute; right: 34px; bottom: 22px; min-width: 64px; height: 64px; padding: 0 10px;
+  display: flex; align-items: center; justify-content: center;
+  border: 3px solid rgba(178, 34, 34, .78); border-radius: 50%;
+  color: rgba(178, 34, 34, .82); font-size: 0.82rem; font-weight: 700; letter-spacing: 0.08em;
+  transform: rotate(-12deg); mix-blend-mode: multiply;
+}
+.book-stamp:empty { display: none; }
+.book-stamp[data-kind="lost"] { border-color: rgba(60, 60, 60, .7); color: rgba(60, 60, 60, .8); }
+.book-close {
+  position: absolute; right: 18px; top: 12px; background: none; border: none; cursor: pointer;
+  font: inherit; font-size: 0.72rem; color: #7a6a52; letter-spacing: 0.08em;
+}
 
-/* マウス感度スライダー */
-.sens-chip { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
-.sens-chip input[type="range"] { width: 84px; accent-color: var(--accent); cursor: pointer; }
-.report-hint { grid-column: 1 / -1; color: var(--muted); font-size: 0.78rem; }
+/* ====== 終わり（ESC メニューの「探索を終える」だけ） ====== */
+.ending {
+  position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
+  background: rgba(3, 4, 3, .86); animation: fadeIn 1.6s ease;
+}
+.ending-card {
+  position: relative; width: min(560px, 92vw); padding: 30px 34px 26px;
+  background: var(--paper); color: var(--paper-ink);
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+  box-shadow: 0 30px 80px rgba(0,0,0,.7);
+}
+.ending-card h2 { margin: 0 0 10px; font-size: 1.3rem; letter-spacing: 0.12em; }
+.ending-card p { margin: 0 0 14px; line-height: 1.8; font-size: 0.92rem; }
+.ending-card pre { margin: 0 0 18px; font: inherit; font-size: 0.84rem; line-height: 1.8; white-space: pre-wrap; }
+.ending-card .book-stamp { right: 26px; bottom: 26px; }
+.ending-card button {
+  font: inherit; font-size: 0.88rem; padding: 9px 18px; cursor: pointer;
+  background: transparent; color: var(--paper-ink); border: 1px solid rgba(43,36,27,.5);
+}
 
-/* ====== モーダル群（筐体・本・缶・捕獲・調査報告書） ====== */
+/* ====== モーダル（筐体・缶） ====== */
 .overlay-modal {
   position: fixed; inset: 0; z-index: 30;
   background: rgba(6, 8, 12, 0.68); backdrop-filter: blur(3px);
@@ -595,15 +208,15 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 .modal-title { color: #22d3ee; font-weight: 800; font-size: 0.86rem; }
 .modal-actions { display: flex; gap: 8px; }
 .arcade-iframe { flex: 1; width: 100%; border: none; background: #090b10; }
-
-.book-sheet {
-  width: min(640px, 92vw); max-height: 82vh;
-  background: #231b12; border: 3px solid #854d0e; color: #fef3c7;
-  display: flex; flex-direction: column;
+.btn-chip, .btn-main, .btn-sub { font-family: inherit; cursor: pointer; border-radius: 3px; }
+.btn-chip {
+  background: #111827; color: var(--ink); border: 1px solid var(--border);
+  font-size: 0.72rem; padding: 4px 9px; text-decoration: none;
 }
-.book-meta { padding: 8px 16px; font-size: 0.72rem; color: #d6c59f; border-bottom: 1px dashed #78350f; }
-.book-body { padding: 18px; line-height: 1.9; font-size: 0.94rem; overflow-y: auto; }
-
+.btn-chip:hover { border-color: var(--accent); color: var(--accent); }
+.btn-chip.btn-danger { border-color: #f43f5e; color: #fda4af; }
+.btn-main { background: var(--accent); color: #12120c; border: none; padding: 9px 16px; font-size: 0.84rem; }
+.btn-sub { background: #1e2430; color: var(--ink); border: 1px solid var(--border); padding: 9px 14px; font-size: 0.82rem; }
 .can-card {
   width: min(520px, 92vw); background: #111827; border: 2px solid var(--accent);
   padding: 20px; display: flex; gap: 18px; align-items: center;
@@ -611,45 +224,11 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 .can-visual {
   width: 96px; height: 150px; border-radius: 12px; flex-shrink: 0;
   background: linear-gradient(90deg, #c9ccce, #fbfbfa 45%, #a2a6a9);
-  color: #111827; display: flex; align-items: center; justify-content: center;
-  padding: 8px; font-size: 0.65rem; font-weight: 800; word-break: break-all; text-align: center;
 }
 .can-info h3 { margin: 0 0 6px; color: var(--accent); font-size: 1rem; }
 .can-meta { font-size: 0.72rem; color: var(--muted); margin: 0 0 8px; }
 
-.caught-box {
-  width: min(480px, 92vw); background: #140c0e; border: 2px solid #ef4444;
-  padding: 22px; text-align: center;
-}
-.caught-box.dog-caught { background: #261221; border-color: #f472b6; }
-.caught-img {
-  width: 200px; height: 180px; margin: 0 auto 14px; border-radius: 14px;
-  background: #09090b center/cover;
-}
-
-.report-sheet {
-  width: min(680px, 94vw); max-height: 86vh; overflow-y: auto;
-  background: #0f141e; border: 2px solid var(--accent); padding-bottom: 16px;
-}
-.report-stats { padding: 14px 16px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 0.82rem; }
-.stat-box { background: #182030; padding: 8px 10px; border-radius: 6px; }
-.trace-form { padding: 0 16px 14px; font-size: 0.8rem; }
-.trace-inputs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.trace-inputs input {
-  flex: 1; min-width: 140px; padding: 8px; background: #090d14;
-  border: 1px solid var(--border); color: var(--ink); font-family: inherit;
-}
-.traces-list-wrap { padding: 0 16px; }
-.traces-list-wrap h4 { margin: 6px 0; font-size: 0.82rem; color: var(--accent); }
-.traces-list { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto; font-size: 0.76rem; }
-.traces-list li { padding: 6px 0; border-bottom: 1px solid #1e293b; }
-
-@keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:.2} }
-@keyframes flicker { 0%,19%,21%,23%,54%,56%,100%{opacity:1} 20%,24%,55%{opacity:.18} }
-@keyframes waterFlow { from{background-position:0 0} to{background-position:180px 180px} }
-@keyframes eyeBlink { 0%,90%,100%{opacity:1} 95%{opacity:0} }
-@keyframes limpWalk { 0%,100%{transform:translateY(0) rotate(-3deg)} 50%{transform:translateY(-10px) rotate(4deg)} }
-@keyframes dogBounce { from{transform:translateY(0) scale(1)} to{transform:translateY(-12px) scale(1.03)} }
-
-/* ====== Three.js キャンバス（第1段階移行：迷路は WebGL で描画） ====== */
-.three-canvas { display: block; width: 100%; height: 100%; }
+@keyframes breathe { 0%,100%{opacity:.35} 50%{opacity:.8} }
+@keyframes fadeIn { from{opacity:0} to{opacity:1} }
+@keyframes lidUp { 0%{transform:translateY(0)} 30%{transform:translateY(-18%)} 45%{transform:translateY(-6%)} 100%{transform:translateY(-100%)} }
+@keyframes lidDown { 0%{transform:translateY(0)} 30%{transform:translateY(18%)} 45%{transform:translateY(6%)} 100%{transform:translateY(100%)} }

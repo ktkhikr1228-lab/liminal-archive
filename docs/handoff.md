@@ -3,10 +3,55 @@
 - 本番リポジトリは `C:\Users\katao\Dev\liminal-archive`（GitHub `ktkhikr1228-lab/liminal-archive` の `main`。push で Cloud Run に自動デプロイ）
 - 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）。計画と第2段階以降の案：`docs/threejs-migration.md`
 - GLB の什器：`backrooms/assets/models/` の GLB（今あるのは `test_vending.glb`・`desk.glb`・`chair.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
-- Level 0 は 24×24 区画の非対称建築（部屋・通路・大広間・白い霧の吹き抜け）。開始は閉店後のスーパーの地下倉庫で、鉄扉を抜けると戻れない。DEPTH は階層で決まり、Level 0 は 0m
-- プレイ中は HUD なし（中央の点と [E] の案内だけ）。ESC で一時停止メニュー
+- Level 0 は 24×24 区画の非対称建築（部屋・通路・大広間・白い霧の吹き抜け・階段だけの吹き抜け・スケール崩壊廊下）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない
+- エリアは 7 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・dreamcore・culdesac。エレベーター／床の穴／捕獲でランダムな別エリアへ
+- プレイ中は HUD なし（中央の点と [E] の案内だけ）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
+
+### 2026-12-14 修正：一時救出ゲートの削除・AIC → メトロポリタン美術館・エラー時は文字化け
+- **一時救出ゲートを削除**：`areas.php`（`LIB_GATE`・`rescue_gate`・`gate` の対話）、`three_world.js`（門・表示板・緑の膜・材質、使われていなかった `escape_gate` / `addExitDoor` も）、`app.js`（`endRun("gate")`・帰還の印）、`api_log.php`（状態 `gate` と「帰還は上書きしない」処理。状態は observing / lost の 2 つ）、`style.css`。エリア間の探索は終わりなく続き、終わるのは ESC メニューの「探索を終える」だけ
+- **AIC → Met**：`api_visuals.php` の 1 番目のソースを Metropolitan Museum of Art Collection API に差し替え。v1 の `search` は 2026-10-01 に廃止（410）されたので `v1.1/search`（`hasImages`・`isPublicDomain`・`limit 40`）で ID を取り、`v1/objects/{id}` の `primaryImageSmall`（`images.metmuseum.org/CRDImages/*/web-large/*`）をプロキシ。作品 JSON は 30 日キャッシュ、1 回の一覧で新しく取りに行くのは 6 件まで（初回は 6〜7 件、キャッシュが育つと最大 16 件）。AIC を使っていた `api_art.php` は削除
+- **エラーは HTTP 200 で文字化け**
+  - `api_visuals.php?u=`：許可外・取得失敗・画像でない応答は、すべて 200 の `{"ok":false,"fallback":"mojibake"}`（ヘッダ `X-Vis-Fallback: mojibake`）
+  - `three_world.js`：画像は `fetch` で読む（`TextureLoader` の直読みをやめたので CORS・読み込み失敗のコンソールエラーが出ない）。候補 3 枚がすべて失敗した枠と、一覧が空・取得失敗のときの全枠は、文字化け文字列・色ずれ・横裂け・走査線を描いた自発光の Canvas テクスチャ（`drawMojibake`。0.12 秒ごとに 1 枠ずつ描き直して動かす）
+  - `api_book.php`：青空文庫に 3 回失敗したら、200 で `kind: "mojibake"`（手元の文章を UTF-8→Shift_JIS 誤読で化けさせたもの）。`app.js` は通信エラー時も含めて文字化けの見開き（印「判読不能」）を出す。観測記録の棚の取得失敗も同じ
+  - `api_log.php` の不正な id・ロック失敗も 200 の `{"ok":false}`
+  - 規制モードの犬の写真も `api_visuals.php?u=`（`images.dog.ceo` を許可リストに追加）経由。favicon は `data:` にして 404 を出さない
+#### 確認済み（PHP 組み込みサーバー＋ヘッドレス Chrome、seed 123）
+- `php -l` 全 PHP・`node --check`（app.js / three_world.js）OK
+- **コンソールのエラー 0 件**（導入 → 7 エリア → 本 3 種 → 落下 → 捕獲 → 文字化け → 終了まで通し。警告は WebGL のパフォーマンス警告と筐体 iframe の sandbox 警告だけ）
+- 額縁 12 枠に Met・国土地理院・Open Library・NASA・Commons の 5 ソースすべてが並ぶ。存在しない画像だけの一覧を渡すと 12 枠すべてが文字化けになる（スクショ確認）
+- プロキシ：許可外ホスト・存在しない Met 画像 → 200 + フォールバック JSON。Met の実画像 → 200 image/jpeg
+
+### 2026-12-14 最終仕様：導入ムービー・7 エリア・青空文庫・観測記録・画像 API プロキシ
+- **バックエンド**
+  - `api_book.php`：青空文庫。`list_person_all_extended_utf8.zip` を手動 ZIP 解析（Cloud Run の php:8.2-apache に zip 拡張が無いため gzinflate）で読み、作品・人物とも著作権フラグ「なし」でテキスト版のある作品の索引を `cache/aozora_index.json` に 30 日キャッシュ（約 17,000 作品）。毎回完全ランダムに 1 作品 → `aozorahack.org/aozorabunko_text` から本文 → SJIS-win→UTF-8 → ヘッダ・底本・ルビ《》・注記［＃］・｜・〔〕を除去 → 250〜400 字の断片（句点で終わる）。最大 3 回試行、だめなら手元の 3 冊。文字化け演出は削除
+  - `api_visuals.php`（新規）：キー不要の 5 API（AIC〔→ 下の修正で Met に差し替え〕・国土地理院 gazo1 1974〜78 空中写真・Open Library 表紙・NASA 画像・Wikimedia Commons の HABS パブリックドメイン写真）を `?list=1` で 6 時間キャッシュ、最大 40 件を交互に並べる。`?u=` は許可ホスト・パスの正規表現（`VIS_ALLOWED`）を 1 ホップずつ確認する画像プロキシ（キャッシュ上限 160 枚、失敗は 1 時間 502）
+  - `api_log.php`（新規）：テスター観測記録。POST（JSON / sendBeacon の text/plain）は id（16〜32 桁 hex）・数値・エリア・状態（observing / lost。当初は gate もあったが削除）だけ受け付け、フリーテキストは捨てる。`cache/observations.json` に flock で最大 200 件。GET `?list=1&self=ID` は他人の記録 12 件（10 分更新の無い observing は lost 扱い、空ならサンプル 2 件）
+  - `areas.php`（新規）：エリアごとの歩ける範囲・壁・天井高・小物・`noVisual`（屋外・プール・霧の上が開いたセル）。各エリアの (0,-1) がかご、(0,0) が到着点、(0,1) が階数プレート
+  - `maze.php`：旧バイオーム群を削除し `generate_world_cell(..., $area)` で `areas.php` に振り分け。Level 0 に階段だけの吹き抜け（stair）とスケール崩壊廊下（scale：天井 1.9m→14m）、床の穴、かご（cab）を追加
+- **フロントエンド**
+  - 導入ムービー（`app.js` の `MOVIE`）：クリックで開始 → 倉庫を歩く → 鉄扉を開けてくぐる → 背後で閉まって壁になる → 暗闇で壁のスイッチを押す → 振り返った瞬間に蛍光灯が近い順に点き（`setPower`）、その場で操作が渡る。暗転カットなし
+  - エレベーター：ホールの ▲ で扉が開く → かごの ▲ で閉まる → 表示は 1F→nF と上がるのに、着いた先のプレートは「B?F 地下 ? 階」。扉が閉まっている間にエリアを差し替え、かご内の相対位置を保ってカメラを移す
+  - 床の穴（中心 45cm 以内）・捕獲：モーダルなし。暗転 → まぶたが開いて床から起き上がる演出 → ランダムな別エリア
+  - 階段だけの吹き抜け：上り（西）・下り（東）の段で目の高さが変わり、7 割まで進むとまばたきして同じ踊り場に戻される
+  - 本：生成り紙の見開き・縦書き明朝・右下に状態の印。[E] / ESC で即閉じ。図書館に青空文庫の棚、観測記録の棚（他人の記録）、机の自分の記録（ライブ）（奥の一時救出ゲートは下の修正で削除）
+  - 観測記録：滞在時間・距離・疾走回数・異常区画での 2.5 秒以上の立ち止まり・接触・落下・昇降・経由エリアを自動集計。20 秒ごとに送信、`pagehide` / `visibilitychange` で sendBeacon（lost）。「探索を終える」で記録を 1 枚見せて lost を送る
+  - 融合体：追跡 545・徘徊 170・捜索 330、検知 7m。`entity_amalgamation.glb` があれば使う。規制モードは Dog CEO の犬（写真の板）
+  - 画質の自動調整：FPS が 35 未満で続くと DPR 1.0 → Bloom オフ
+  - `index.php` / `style.css`：旧 CSS-3D・空背景・懐中電灯・捕獲モーダル・調査報告書・痕跡フォームを削除し、導入の一文・まぶた・暗転・見開き・終了画面を追加
+#### 確認済み（PHP 組み込みサーバー＋ヘッドレス Chrome、seed 123）
+- `php -l` 全 PHP、`node --check`（app.js / three_world.js）OK
+- JS の例外なし。導入ムービー → 点灯 → 操作開始、ESC メニュー、7 エリアすべての描画（BFS で全エリア到達不能セル 0・壁の非対称 0・屋外/プールの画像 API 物体 0）
+- エレベーター：ロビー → 駐車場、表示 7F・プレート B6F、到着後に扉が開く。床の穴・捕獲 → 別エリアで目覚める。吹き抜けの上り・下りのループ
+- 本：青空文庫の実本文（岸田国士ほか）、他人の観測記録、自分の記録、ESC で閉じる。観測記録の POST / 一覧（テストで作った `cache/observations.json` は削除済み）
+- 画像 API：GSI・Open Library・NASA・Commons はプロキシ経由で表示。**AIC は IIIF が CORS ヘッダを返さず、プロキシ経由もボット判定で 502**（回避はしない方針）。その枠は他の 4 ソースの画像に自動で切り替わる
+#### 未確認・注意
+- 実 GPU での FPS と導入ムービーの尺（ヘッドレスは 1〜2 FPS のソフトウェア描画）
+- **Cloud Run のファイルは一時的**：`cache/observations.json` はインスタンスの再起動・スケールで消える（本当に永続させるなら Cloud Storage / Firestore が必要）
+- 病院の大広間・貯水池の奥の見た目、スケール崩壊廊下の歩き心地
+- 未使用のファイル：`api_traces.php`（残してある。`api_art.php` は削除済み）
 
 ### 2026-12-13 ステップ 5（依頼文では「ステップ 2」）：Level 0 建築刷新・地下倉庫シームレス導入・完全ノー HUD・自動軽量化
 - **地形**（`maze.php` の `l0_*`）：Level 0 を 24×24 セルの区画（`L0_R`）ごとに BSP で部屋を切る非対称建築に置き換えた（区画単位でメモ化、上限 128）。
@@ -270,7 +315,7 @@
 ## 次のタスク
 - Cloud Run の実機で `?debug=1` を付けて FPS を確認。重ければ `VIEW_RADIUS` を 5 に下げる、または DPR の上限を 1.5 に戻す
 - 実機で捕獲後の流れと他バイオームを確認（敵はプレイ開始 45 秒後に出現する）
-- 次のステップ：B2F 無限図書館への遷移（エレベーターの `liminal:elevator` イベントから）、蔵書の自動永続化、融合体 AI の刷新
 - GLB の作成：`bed_white`・`chair_wood`・`sofa_worn`・`cabinet_wood`・`plant_potted`・`entity_amalgamation`（置けば自動で使われる。寸法は `three_world.js` の `FD`）
 - ロビー以外のバイオームも PBR 化（同じ `loadPbr` / ワールド UV の仕組みを流用）、仮の箱（アーケード筐体など）の GLB 化
-- 次のステップ：エレベーター／床の穴から Level 1 以降（`get_region_biome_id(..., $level)`）へ遷移させる。`api_chunk.php`・`index.php`・セルデータに階層を通す必要がある
+- 観測記録を本当に永続化するなら Cloud Storage か Firestore へ（今は Cloud Run のローカルファイル）
+- 実機で導入ムービーの尺・各エリアの FPS を確認

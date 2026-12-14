@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/areas.php';
 
 /**
  * 無限チャンク（∞ × ∞）の「部屋＋廊下」3D ワールド生成エンジン（PHP サーバー側）。
@@ -21,58 +22,6 @@ const WORLD_CELL_SIZE = 340;
 // Three.js の描画半径（セル数）。app.js の VIEW_RADIUS と揃える
 const VIEW_RADIUS_CELLS = 6;
 
-const WORLD_BIOMES = [
-    'lobby' => [
-        'id'      => 'lobby',
-        'name'    => '黄ばんだ廊下 / ロビー',
-        'outdoor' => false,
-        'wallH'   => 320,
-        'water'   => false,
-    ],
-    'poolrooms' => [
-        'id'      => 'poolrooms',
-        'name'    => '無人プール (Poolrooms)',
-        'outdoor' => false,
-        'wallH'   => 340,
-        'water'   => true,
-    ],
-    'suburbia' => [
-        'id'      => 'suburbia',
-        'name'    => '室内アトリウム × 民家の玄関',
-        'outdoor' => false,
-        'wallH'   => 400,
-        'water'   => false,
-    ],
-    'mall' => [
-        'id'      => 'mall',
-        'name'    => '閉店後のショッピングモール',
-        'outdoor' => false,
-        'wallH'   => 360,
-        'water'   => false,
-    ],
-    'library' => [
-        'id'      => 'library',
-        'name'    => '無限図書館 (Library)',
-        'outdoor' => false,
-        'wallH'   => 400,
-        'water'   => false,
-    ],
-    'parking' => [
-        'id'      => 'parking',
-        'name'    => '【屋外】深夜の無人駐車場',
-        'outdoor' => true,
-        'wallH'   => 120,
-        'water'   => false,
-    ],
-    'dreamcore' => [
-        'id'      => 'dreamcore',
-        'name'    => '【屋外】偽物の青空と芝生',
-        'outdoor' => true,
-        'wallH'   => 160,
-        'water'   => false,
-    ],
-];
-
 function coord_hash(int $seed, int $x, int $z, int $salt = 0): int
 {
     $h = ($seed * 73856093) ^ ($x * 19349663) ^ ($z * 83492791) ^ ($salt * 2654435761);
@@ -87,27 +36,6 @@ function floor_div_int(int $a, int $b): int
 function pos_mod(int $a, int $b): int
 {
     return (($a % $b) + $b) % $b;
-}
-
-/**
- * マクロ区画 (rx, rz) のバイオームを決定
- *
- * 現在の初期階層（Level 0）はどの方向へ歩いても lobby のみ。
- * 他のバイオーム（WORLD_BIOMES の poolrooms 〜 dreamcore）は、後のステップで
- * エレベーターや床の穴から別階層（$level >= 1）へ遷移させるために残している。
- */
-function get_region_biome_id(int $seed, int $rx, int $rz, bool $isRealDay = true, int $level = 0): string
-{
-    if ($level === 0) {
-        return 'lobby';
-    }
-
-    // ---- 以下は Level 1 以降（未接続）：区画ごとにバイオームを混在させる ----
-    // 現実が昼なら深夜の駐車場、現実が夜なら偽物の青空が出やすい（昼夜逆転）
-    $keys = ['lobby', 'poolrooms', 'suburbia', 'mall', 'library', 'parking', 'dreamcore'];
-    $keys[] = $isRealDay ? 'parking' : 'dreamcore';
-    $h = coord_hash($seed, $rx, $rz, 11);
-    return $keys[$h % count($keys)];
 }
 
 /**
@@ -135,7 +63,10 @@ const L0_R = 24;
 const L0_OX = 12;          // セル (0,0) が区画 (0,0) の lx=12 になるようにずらす
 const L0_OZ = 19;          // セル (0,0) が lz=19（地下倉庫の北端）
 const L0_PORTS = [5, 17];  // 区画の境目の固定の接続口（区画内の位置）
-const L0_TYPE_H = ['room' => 320, 'low' => 250, 'hall' => 330, 'atrium' => 1350, 'corr' => 300, 'warehouse' => 380];
+const L0_TYPE_H = ['room' => 320, 'low' => 250, 'hall' => 330, 'atrium' => 1350, 'corr' => 300, 'warehouse' => 380,
+    'cab' => 260, 'stair' => 1350, 'scale' => 300];
+// 天井の無い（白い霧に溶ける）区画。ビジュアル API の額縁などは置かない
+const FOG_TOP_H = 1000;
 
 /** スタートの地下倉庫（Level 0 の手前。鉄扉 1 枚でだけつながる） */
 function l0_is_warehouse(int $gx, int $gz): bool
@@ -219,6 +150,7 @@ function l0_layout(int $seed, int $rx, int $rz): array
     $leafOf = array_fill(0, $N, 0);
     $type = [];
     $hgt = [];
+    $cellH = [];   // セルごとの天井高（スケール崩壊廊下）
     $silent = [];
     foreach ($leaves as $id => [$x, $z, $w, $d]) {
         $a = $w * $d;
@@ -228,12 +160,26 @@ function l0_layout(int $seed, int $rx, int $rz): array
             $t = 'hall';
         } elseif ($a >= 9 && min($w, $d) >= 3 && $rnd(100) < 24) {
             $t = 'atrium';
+        } elseif ($a >= 9 && min($w, $d) >= 3 && $rnd(100) < 9) {
+            $t = 'stair';     // 階段だけの吹き抜け（上っても下りても同じ踊り場に戻る）
         } elseif ($a <= 8 && $rnd(100) < 55) {
             $t = 'low';
         } else {
             $t = 'room';
         }
         $type[$id] = $t;
+        if ($t === 'corr' && max($w, $d) >= 5 && $rnd(100) < 35) {
+            // スケール崩壊廊下：一方の端の極低天井（1.9m）から、もう一方の端の超高天井（14m）へ指数的に変わる
+            $t = 'scale';
+            $type[$id] = $t;
+            $L = max($w, $d);
+            $flip = $rnd(2) === 1;
+            for ($k = 0; $k < $L; $k++) {
+                $kk = $flip ? $L - 1 - $k : $k;
+                $ci = ($w >= $d) ? ($x + $k) + $z * $R : $x + ($z + $k) * $R;
+                $cellH[$ci] = (int)round(190 * pow(1400 / 190, $kk / ($L - 1)));
+            }
+        }
         $hgt[$id] = $t === 'corr' && $rnd(100) < 30 ? 250 : L0_TYPE_H[$t];
         if (($t === 'room' || $t === 'low') && $a <= 9 && $rnd(100) < 7) {
             $silent[$id] = true;   // 足を踏み入れると蛍光灯の唸りが途絶える小部屋
@@ -356,6 +302,7 @@ function l0_layout(int $seed, int $rx, int $rz): array
             ['atrium', 9, 10, 7, 5],      // 白フォグの吹き抜け
             ['low', 9, 6, 7, 4],          // 低い壁穴をくぐった先の低天井の部屋
             ['room', 9, 3, 7, 3],         // エレベーターホール
+            ['cab', 12, 2, 1, 1],         // エレベーターのかご（ホールの北の壁の向こう）
         ];
         $base = count($leaves);
         $cells = [];
@@ -372,7 +319,7 @@ function l0_layout(int $seed, int $rx, int $rz): array
             }
         }
         foreach ($cells as $i) {
-            unset($pillars[$i], $guide[$i], $deco[$i]);
+            unset($pillars[$i], $guide[$i], $deco[$i], $cellH[$i]);
             $lx = $i % $R;
             $lz = intdiv($i, $R);
             // この部屋に触れる 4 辺：部屋が違えば壁、同じなら開ける。BFS の段では動かさない
@@ -408,6 +355,7 @@ function l0_layout(int $seed, int $rx, int $rz): array
         $open(12, 14, 'S', 'frame');        // 部屋 → 吹き抜け：ドア枠
         $open(12, 9, 'S', 'crawl');         // 吹き抜け → 低天井：くぐれる低い壁穴
         $open(12, 5, 'S', 'frame');         // 低天井 → エレベーターホール
+        $open(12, 2, 'S', 'elev');          // かご ⇔ ホール：エレベーターの扉（かご側のセルが持つ）
         foreach ([[8, 16], [15, 17], [8, 12], [15, 11], [8, 7], [15, 4]] as [$lx, $lz]) {
             $open($lx, $lz, 'E');           // 両脇の一般の空間へ
         }
@@ -490,7 +438,7 @@ function l0_layout(int $seed, int $rx, int $rz): array
 
     return $memo[$key] = [
         'leafOf' => $leafOf, 'type' => $type, 'h' => $hgt, 'wE' => $wE, 'wS' => $wS, 'deco' => $deco,
-        'pillars' => $pillars, 'guide' => $guide, 'spots' => $spots, 'silent' => $silent, 'tut' => $tut,
+        'pillars' => $pillars, 'guide' => $guide, 'spots' => $spots, 'silent' => $silent, 'tut' => $tut, 'cellH' => $cellH,
     ];
 }
 
@@ -523,7 +471,7 @@ function l0_kind(int $seed, int $gx, int $gz): array
 {
     [$L, $i] = l0_locate($seed, $gx, $gz);
     $id = $L['leafOf'][$i];
-    return [$L['type'][$id], $L['h'][$id], $id];
+    return [$L['type'][$id], $L['cellH'][$i] ?? $L['h'][$id], $id];
 }
 
 /** Level 0 の 1 セル分のデータ */
@@ -557,9 +505,18 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
     $vend = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
     $tutCell = isset($L['tut'][$i]);
 
+    // 階段の吹き抜けは部屋の中央のセルに階段を置く
+    $stairCenter = false;
+    if ($t === 'stair') {
+        $stairCenter = l0_leaf_center($L, $id) === $i;
+    }
     if ($spot !== null) {
         $props[] = $spot;
-    } elseif ($t === 'warehouse') {
+    } elseif ($t === 'cab') {
+        $props[] = 'cab_panel';
+    } elseif ($stairCenter) {
+        $props[] = 'stairwell';
+    } elseif ($t === 'warehouse' || $t === 'stair') {
         // 倉庫は固定の置き物だけ
     } elseif ($pillar !== null) {
         $props[] = 'pillar';
@@ -574,8 +531,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
     } else {
         $r = $h % 1000;
         $inRoom = $t === 'room' || $t === 'low';
-        if ($t === 'corr') {
-            if ($anyWall && $r < 60) {
+        if ($t === 'corr' || $t === 'scale') {
+            if ($anyWall && $r < 60 && $wh < FOG_TOP_H) {
                 $props[] = 'painting';
             }
         } elseif ($anyWall) {
@@ -601,6 +558,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
                 $props[] = 'furn_sunk';       // 壁や床にめり込んだ家具
             } elseif ($r >= 392 && $r < 402) {
                 $props[] = 'window_ruin';
+            } elseif ($r >= 402 && $r < 420 && $wh < FOG_TOP_H) {
+                $props[] = 'board';           // 掲示板（ビジュアル API の写真が 1 枚貼ってある）
             }
         } elseif ($guide === null && !$tutCell) {
             // 部屋の真ん中：異常配置
@@ -620,14 +579,13 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
                 $term = GAME_TERMINALS[$h % count(GAME_TERMINALS)];
                 $props[] = 'arcade';
                 $interact = ['kind' => 'arcade', 'label' => '[E] ' . $term['name'] . ' を覗き込む', 'term' => $term];
-            } elseif ($t === 'hall' && $r < 86) {
-                $props[] = 'escape_gate';
-                $interact = ['kind' => 'report', 'label' => '[E] 観測記録をまとめて脱出する（調査報告書）'];
+            } elseif ($r >= 86 && $r < 92 && $wh < FOG_TOP_H) {
+                $props[] = 'floor_hole';      // 床の穴：落ちると別の階で目を覚ます
             }
         }
     }
     // 壁の小さな異変（置き物の壁と別の壁に）：覗くだけの高い壁穴・下半分が床に沈んだ扉・目線の高さのコンセント
-    if ($t !== 'warehouse' && $t !== 'atrium' && $spot === null && count($wallDirs) >= 1) {
+    if (!in_array($t, ['warehouse', 'atrium', 'cab', 'stair'], true) && $spot === null && count($wallDirs) >= 1) {
         $dir = $wallDirs[count($wallDirs) - 1];
         $r2 = $h2 % 1000;
         if ($r2 < 15) {
@@ -651,24 +609,30 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
     } elseif ($kindOf === 'door_fake') {
         $interact = ['kind' => 'door_fake', 'label' => '[E] 扉を開ける', 'variant' => $h % 3 === 0 ? 'plant' : 'wall'];
     } elseif ($kindOf === 'elevator') {
-        $interact = ['kind' => 'elevator', 'label' => '[E] ▲ ボタンを押す'];
+        $interact = ['kind' => 'elevator', 'label' => '[E] ▲ ボタンを押す', 'cab' => [$gx, $gz - 1]];
+    } elseif ($kindOf === 'cab_panel') {
+        $interact = ['kind' => 'elevator_in', 'label' => '[E] ▲ ボタンを押す'];
     } elseif ($kindOf === 'steel_door') {
         $interact = ['kind' => 'steel_door', 'label' => '[E] 重い鉄扉を開ける'];
     }
 
     $warehouse = $t === 'warehouse';
+    $fogTop = $wh >= FOG_TOP_H;
     return [
         'gx'        => $gx,
         'gz'        => $gz,
-        'biome'     => $warehouse ? 'warehouse' : 'lobby',
-        'biomeName' => $warehouse ? '閉店後のスーパー / 地下倉庫' : WORLD_BIOMES['lobby']['name'],
+        'area'      => 'lobby',
+        'biome'     => $warehouse ? 'warehouse' : ($t === 'cab' ? 'cab' : 'lobby'),
+        'biomeName' => $warehouse ? '閉店後のスーパー / 地下倉庫' : 'Level 0 / ロビー',
         'outdoor'   => false,
         'wallH'     => $wh,
         'water'     => false,
         'isRareHybrid' => false,
-        'isRoom'    => $t !== 'corr',
+        'isRoom'    => $t !== 'corr' && $t !== 'scale',
         'isDoorway' => false,
-        'zone'      => $t,
+        'zone'      => $fogTop && $t !== 'atrium' ? ($t === 'stair' ? 'stair' : 'scale_high') : $t,
+        'fogTop'    => $fogTop,
+        'noVisual'  => $fogTop || $warehouse,
         'inRoom'    => $t === 'room' || $t === 'low',
         'level'     => 0,
         'depth'     => 0,
@@ -681,187 +645,48 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         'silent'    => isset($L['silent'][$id]),
         'props'     => $props,
         'interact'  => $interact,
-        'lightBad'  => !$warehouse && ($h % 13 === 0),
+        'lightBad'  => !$warehouse && $t !== 'cab' && ($h % 13 === 0),
     ];
 }
 
-/**
- * セル (gx, gz) が歩行可能（床がある）かどうか
- */
-function is_cell_walkable(int $seed, int $gx, int $gz): bool
+/** 部屋（葉）の中央のセルの番号 */
+function l0_leaf_center(array $L, int $id): int
 {
-    // スタート区画 (0,0) の中心 (0,0) は必ず部屋の中央 (lx=2, lz=2) になるようオフセット
-    $ox = $gx + 2;
-    $oz = $gz + 2;
-    $lx = pos_mod($ox, 6);
-    $lz = pos_mod($oz, 6);
-    $rx = floor_div_int($ox, 6);
-    $rz = floor_div_int($oz, 6);
-    $bId = get_region_biome_id($seed, $rx, $rz);
-
-    if ($bId === 'lobby') {
-        return true; // Level 0 は全セルが床（区切りは壁で表す）
+    $minX = $minZ = PHP_INT_MAX;
+    $maxX = $maxZ = -1;
+    foreach ($L['leafOf'] as $j => $lid) {
+        if ($lid !== $id) {
+            continue;
+        }
+        $minX = min($minX, $j % L0_R);
+        $maxX = max($maxX, $j % L0_R);
+        $minZ = min($minZ, intdiv($j, L0_R));
+        $maxZ = max($maxZ, intdiv($j, L0_R));
     }
-    // 部屋（3×3: lx=1..3, lz=1..3）と十字の連絡通路
-    if (($lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3) || $lx === 2 || $lz === 2) {
-        return true;
-    }
-    // 屋外エリア（parking / dreamcore）は広く開けさせる
-    if ($bId === 'parking' || $bId === 'dreamcore') {
-        // ところどころに障害物ブロックを残すだけ
-        return (coord_hash($seed, $gx, $gz, 33) % 7) !== 0;
-    }
-    return false;
+    return intdiv($minX + $maxX, 2) + intdiv($minZ + $maxZ, 2) * L0_R;
 }
 
 /**
- * 1 マス分の完全なセルデータを生成（壁・ドア枠・オブジェクト・インタラクト）
+ * 1 マス分の完全なセルデータ（壁・辺の構造・オブジェクト・インタラクト）。
+ * $area：'lobby'（Level 0。固定のスタート）か、遷移先のエリア（areas.php）
  */
-function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true): ?array
+function generate_world_cell(int $seed, int $gx, int $gz, bool $isRealDay = true, string $area = 'lobby'): ?array
 {
-    if (!is_cell_walkable($seed, $gx, $gz)) {
-        return null;
-    }
-
-    $ox = $gx + 2;
-    $oz = $gz + 2;
-    $rx = floor_div_int($ox, 6);
-    $rz = floor_div_int($oz, 6);
-    $lx = pos_mod($ox, 6);
-    $lz = pos_mod($oz, 6);
-
-    $biomeId = get_region_biome_id($seed, $rx, $rz, $isRealDay);
-    if ($biomeId === 'lobby') {
+    if ($area === 'lobby') {
         return l0_generate_cell($seed, $gx, $gz);
     }
-    $biome = WORLD_BIOMES[$biomeId];
-    // DEPTH は階層で決まる（Level 0 は 0。横移動では増えない。Level 1 以降へ遷移したら 階層 × 100m などで増やす）
-    $level = 0;
-    $depth = $level * 100;
-
-    // レア合体空間フラグ（最深部 dreamcore で駐車場の街灯が光る）
-    $isRareHybrid = ($biomeId === 'dreamcore' && $depth >= 55 && (coord_hash($seed, $rx, $rz, 77) % 2 === 0));
-
-    // （Level 0 は l0_generate_cell。ここは Level 1 以降の 6×6 区画のバイオーム用）
-    $kind = 'standard';
-    $inRoom = false;
-    $isRoom = $lx >= 1 && $lx <= 3 && $lz >= 1 && $lz <= 3;
-    $isDoorway = (!$isRoom)
-        && (($lx === 2 && ($lz === 0 || $lz === 4)) || ($lz === 2 && ($lx === 0 || $lx === 4)));
-    $pillar = null;
-    $headers = [];
-    $guide = null;
-
-    // 4 方向の壁（隣接が通行不可、または仕切り壁）
-    $walls = [
-        'N' => !is_cell_walkable($seed, $gx, $gz - 1),
-        'S' => !is_cell_walkable($seed, $gx, $gz + 1),
-        'W' => !is_cell_walkable($seed, $gx - 1, $gz),
-        'E' => !is_cell_walkable($seed, $gx + 1, $gz),
-    ];
-
-    $h = coord_hash($seed, $gx, $gz, 99);
-    $props = [];
-    $interact = null;
-
-    {
-        $anyWall = $walls['N'] || $walls['S'] || $walls['W'] || $walls['E'];
-        if (false) {
-        } elseif ($biomeId === 'poolrooms') {
-            if ($isRoom && $lx === 2 && $lz === 2) {
-                $props[] = ($h % 2 === 0) ? 'pool_float' : 'diving_board';
-            } elseif (($walls['N'] || $walls['W']) && ($h % 4 === 0)) {
-                $props[] = 'pool_ladder';
-            } elseif ($isDoorway) {
-                $props[] = 'pool_portal';
-            }
-        } elseif ($biomeId === 'suburbia') {
-            if ($walls['N'] || $walls['E']) {
-                $props[] = 'house_porch';
-            }
-            if ($isRoom && $lx === 2 && $lz === 2) {
-                $props[] = 'balcony_rail';
-            }
-        } elseif ($biomeId === 'mall') {
-            if ($walls['N'] || $walls['W']) {
-                $props[] = 'shutter';
-            }
-            if ($isRoom && $lx === 2 && $lz === 2) {
-                $term = GAME_TERMINALS[$h % count(GAME_TERMINALS)];
-                $props[] = 'arcade';
-                $interact = ['kind' => 'arcade', 'label' => '[E] ' . $term['name'] . ' を覗き込む', 'term' => $term];
-            } elseif ($isRoom && ($h % 7 === 0)) {
-                $props[] = 'vending';
-                $interact = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
-            } elseif ($isRoom && ($h % 5 === 1)) {
-                $props[] = 'bench';
-            }
-        } elseif ($biomeId === 'library') {
-            if ($walls['N'] || $walls['W'] || $walls['E']) {
-                $props[] = 'bookshelf';
-                if ($h % 3 === 0) {
-                    $interact = ['kind' => 'book', 'label' => '[E] 本棚から古い本を開いて読む'];
-                }
-            }
-            if ($isRoom && $lx === 2 && $lz === 2) {
-                $props[] = 'reading_desk';
-                $interact = ['kind' => 'book', 'label' => '[E] 机の上の本を開いて読む'];
-            }
-        } elseif ($biomeId === 'parking') {
-            if ($lx === 2 && $lz === 2) {
-                $props[] = 'streetlamp';
-            } elseif ($h % 6 === 0) {
-                $props[] = 'cone';
-            } elseif ($h % 11 === 0) {
-                $props[] = 'full_sign';
-            }
-        } elseif ($biomeId === 'dreamcore') {
-            if ($lx === 2 && $lz === 2) {
-                $props[] = $isRareHybrid ? 'streetlamp' : 'white_doorframe';
-            } elseif ($h % 8 === 0) {
-                $props[] = 'floating_window';
-            } elseif ($h % 9 === 1) {
-                $props[] = 'bench';
-            }
-        }
-
-        // （脱出ゲートは Level 0 のオープンフロアにまれに置く。距離による出現条件は廃止）
-    }
-
-    return [
-        'gx'           => $gx,
-        'gz'           => $gz,
-        'biome'        => $biomeId,
-        'biomeName'    => $isRareHybrid ? '【異常合体】青空 × 点灯した無人駐車場' : $biome['name'],
-        'outdoor'      => $biome['outdoor'],
-        'wallH'        => $biome['wallH'],
-        'water'        => $biome['water'],
-        'isRareHybrid' => $isRareHybrid,
-        'isRoom'       => $isRoom,
-        'isDoorway'    => $isDoorway,
-        'zone'         => $kind,
-        'inRoom'       => $inRoom,
-        'level'        => $level,
-        'pillar'       => $pillar,
-        'headers'      => $headers,
-        'guide'        => $guide,
-        'depth'        => $depth,
-        'walls'        => $walls,
-        'props'        => $props,
-        'interact'     => $interact,
-        'lightBad'     => ($h % 13 === 0), // 不調な蛍光灯（距離では増やさない）
-    ];
+    return area_generate_cell($seed, $area, $gx, $gz);
 }
 
 /**
  * 中心 (cx, cz) から半径 $radius のチャンク（(2r+1)×(2r+1)）を生成
  */
-function generate_world_window(int $seed, int $cx, int $cz, int $radius = 4, bool $isRealDay = true): array
+function generate_world_window(int $seed, int $cx, int $cz, int $radius = 4, bool $isRealDay = true, string $area = 'lobby'): array
 {
     $cells = [];
     for ($dz = -$radius; $dz <= $radius; $dz++) {
         for ($dx = -$radius; $dx <= $radius; $dx++) {
-            $cell = generate_world_cell($seed, $cx + $dx, $cz + $dz, $isRealDay);
+            $cell = generate_world_cell($seed, $cx + $dx, $cz + $dz, $isRealDay, $area);
             if ($cell !== null) {
                 $cells[] = $cell;
             }

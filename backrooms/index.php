@@ -26,13 +26,6 @@ $bootData = [
 ];
 $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
 
-$waterTex = (string)($ctx['water']['url'] ?? '');
-$artUrl   = (string)($ctx['art']['url'] ?? '');
-$dogUrl   = (string)($ctx['dog']['url'] ?? '');
-$inlineVars = '';
-if ($waterTex !== '') $inlineVars .= "--water-tex: url('" . h($waterTex) . "');";
-if ($artUrl !== '')   $inlineVars .= "--art-tex: url('" . h($artUrl) . "');";
-if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
 ?>
 <!DOCTYPE html>
 <html lang="ja">
@@ -40,6 +33,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LIMINAL ARCHIVE // 3D Backrooms × Web API</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 {
@@ -50,38 +44,25 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
 }
 </script>
 </head>
-<body data-biome="lobby" data-sky="<?= h((string)$ctx['weather']['sky']) ?>" data-mode="normal" class="in-opening" style="<?= $inlineVars ?>">
+<body data-biome="warehouse" data-mode="normal" class="in-opening">
 
-  <!-- 0. オープニング：背後は Three.js の地下倉庫（閉店後のスーパー）をそのまま描画。
-       ボタンを押すとカメラがプレイヤーの視点へ滑らかに移り、暗転なしでそのまま操作開始 -->
-  <section class="opening-stage" id="opening-stage" aria-label="オープニング：閉店後のスーパー地下倉庫">
-    <div class="opening-ui" id="opening-ui">
-      <h2 class="op-title">LIMINAL ARCHIVE</h2>
-      <div class="op-loc">閉店後のスーパー / 地下倉庫 — 23:41</div>
-      <p class="op-caption" id="op-caption">閉店作業の途中、店長に「地下倉庫から変な音がするから、ちょっと見てきてくれ」と頼まれた。<br>
-        懐中電灯を手に階段を降りると、奥の重い鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる……。</p>
-      <div class="op-btns">
-        <button type="button" class="btn-main" id="btn-open-door">倉庫の奥を見に行く</button>
-      </div>
-      <p class="op-hint">WASD 移動 / Shift 走る / E 調べる / F 懐中電灯 / ESC 一時停止</p>
-    </div>
+  <!-- 0. 導入ムービー：背後は Three.js の真っ暗な地下倉庫。クリック（またはキー）で自動のムービーが始まり、
+       暗転カットなしで鉄扉をくぐる → 扉が閉まる → 暗闇でスイッチを押す → 蛍光灯が点いた瞬間に操作が渡る -->
+  <section class="opening-stage" id="opening-stage" aria-label="導入">
+    <p class="op-caption" id="op-caption"><span class="op-time">閉店後のスーパー　地下倉庫　23:41</span>
+      奥の鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる。</p>
+    <p class="op-hint">クリックで始める</p>
   </section>
 
-  <!-- 屋外用の空・月背景レイヤー -->
-  <div class="sky-backdrop" id="sky-backdrop" aria-hidden="true">
-    <div class="sky-moon" id="sky-moon"><?= h((string)$ctx['moon']['icon']) ?></div>
-  </div>
-
-  <!-- Three.js ビューポート（迷路・自販機 GLB・エンティティを WebGL で描画） -->
+  <!-- Three.js ビューポート -->
   <div class="viewport" id="viewport"></div>
 
-  <!-- 懐中電灯・接近パルス・VHS オーバーレイ -->
-  <div class="flashlight-overlay" id="flashlight-overlay" aria-hidden="true"></div>
+  <!-- 画面効果（HUD ではない）：接近の脈動・周辺減光・疲労・まぶた・暗転 -->
   <div class="danger-pulse" id="danger-pulse" aria-hidden="true"></div>
-  <div class="scanlines" aria-hidden="true"></div>
   <div class="vignette" aria-hidden="true"></div>
-  <!-- 疲れたときだけ、画面の隅がごくわずかに暗く脈打つ（スタミナの代わり） -->
   <div class="fatigue" id="fatigue" aria-hidden="true"></div>
+  <div class="eyelids" id="eyelids" aria-hidden="true"></div>
+  <div class="blackout" id="blackout" aria-hidden="true"></div>
   <!-- プレイ中に出す UI は中央の小さな点と [E] の案内だけ -->
   <div class="crosshair" aria-hidden="true"></div>
   <div class="interact-prompt hidden" id="interact-prompt"></div>
@@ -97,7 +78,7 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
       </div>
       <div class="pause-settings hidden" id="pause-settings">
         <label class="set-row">マウス感度 <input type="range" id="set-sens" min="0.05" max="0.6" step="0.01"> <span id="set-sens-v"></span></label>
-        <label class="set-row">歩行の揺れ <input type="checkbox" id="set-bob"></label>
+        <label class="set-row">カメラの揺れ <input type="checkbox" id="set-bob"></label>
         <label class="set-row">画質
           <select id="set-quality">
             <option value="auto">自動</option><option value="high">高</option><option value="light">軽量</option>
@@ -108,9 +89,10 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
         <button type="button" class="pause-btn pause-back" id="btn-settings-back">戻る</button>
       </div>
       <div class="pause-credits">
-        <?= h((string)$ctx['entry']['source']) ?> · <?= h((string)$ctx['weather']['source']) ?> · <?= h((string)$ctx['moon']['source']) ?> ·
-        <?= h((string)$ctx['geo']['source']) ?> · <?= h((string)$ctx['water']['source']) ?> · <?= h((string)$ctx['art']['source']) ?> ·
-        <?= h((string)$ctx['dog']['source']) ?> · <?= h((string)$ctx['elevation']['source']) ?>
+        WASD 移動 / Shift 走る / E 調べる / ESC 一時停止<br>
+        本文：青空文庫（aozorahack/aozorabunko_text） · 額縁と掲示：The Metropolitan Museum of Art Collection API ·
+        国土地理院 空中写真（1974〜1978） · Open Library Covers · NASA Image and Video Library · Wikimedia Commons ·
+        <?= h((string)$ctx['weather']['source']) ?> · <?= h((string)$ctx['dog']['source']) ?>
       </div>
     </div>
   </div>
@@ -129,15 +111,17 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     </div>
   </div>
 
-  <!-- 無限図書館：古い本オーバーレイ -->
-  <div class="overlay-modal hidden" id="book-modal" role="dialog" aria-modal="true">
-    <div class="book-sheet">
-      <div class="modal-bar">
-        <span class="modal-title" id="book-title">古い書物</span>
-        <button type="button" class="btn-chip btn-danger" id="book-close">本を閉じる (ESC)</button>
+  <!-- 無限図書館の本：生成り紙の見開き（縦書き・明朝体）。右下にステータスの印。[E] / ESC ですぐ閉じる -->
+  <div class="book-modal hidden" id="book-modal" role="dialog" aria-modal="true" aria-label="本">
+    <div class="book-spread">
+      <button type="button" class="book-close" id="book-close">[E] 閉じる</button>
+      <div class="book-text">
+        <h2 class="book-title" id="book-title"></h2>
+        <p class="book-author" id="book-author"></p>
+        <p class="book-body" id="book-body"></p>
       </div>
-      <div class="book-meta" id="book-meta"></div>
-      <div class="book-body" id="book-body">読み込み中...</div>
+      <div class="book-source" id="book-source"></div>
+      <div class="book-stamp" id="book-stamp"></div>
     </div>
   </div>
 
@@ -158,36 +142,14 @@ if ($dogUrl !== '')   $inlineVars .= "--dog-tex: url('" . h($dogUrl) . "');";
     </div>
   </div>
 
-  <!-- 捕獲オーバーレイ（通常：融合体 / 規制モード：巨大犬に顔を舐められる！） -->
-  <div class="overlay-modal hidden" id="caught-modal" role="dialog" aria-modal="true">
-    <div class="caught-box" id="caught-box">
-      <div class="caught-img" id="caught-img"></div>
-      <h2 id="caught-title">捕まった！</h2>
-      <p id="caught-desc"></p>
-      <button type="button" class="btn-main" id="btn-respawn">距離を取って探索を続ける</button>
-    </div>
-  </div>
-
-  <!-- 調査報告書＆前の探索者の痕跡モーダル -->
-  <div class="overlay-modal hidden" id="report-modal" role="dialog" aria-modal="true">
-    <div class="report-sheet">
-      <div class="modal-bar">
-        <span class="modal-title">📋 LIMINAL ARCHIVE // 調査報告書</span>
-        <button type="button" class="btn-chip btn-danger" id="report-close">探索へ戻る (ESC)</button>
-      </div>
-      <div class="report-stats" id="report-stats"></div>
-      <form id="trace-form" class="trace-form">
-        <label>あなたの痕跡を壁に残す（次の探索者に見えます）：</label>
-        <div class="trace-inputs">
-          <input type="text" id="trace-name" maxlength="20" placeholder="名前（例: 探索者A）">
-          <input type="text" id="trace-note" maxlength="80" placeholder="一言メモ（例: プール奥に何かいた）">
-          <button type="submit" class="btn-main">痕跡を記録</button>
-        </div>
-      </form>
-      <div class="traces-list-wrap">
-        <h4>過去の探索者の痕跡（PHP サーバー共有ログ）</h4>
-        <ul id="traces-list" class="traces-list"></ul>
-      </div>
+  <!-- 終わり（ESC メニューの「探索を終える」だけ）：観測記録を 1 枚だけ見せる -->
+  <div class="ending hidden" id="ending" role="dialog" aria-modal="true" aria-label="観測終了">
+    <div class="ending-card">
+      <h2 id="ending-title"></h2>
+      <p id="ending-lead"></p>
+      <pre id="ending-log"></pre>
+      <button type="button" id="btn-again">もう一度、地下倉庫へ</button>
+      <div class="book-stamp" id="ending-stamp"></div>
     </div>
   </div>
 

@@ -1,240 +1,168 @@
 /**
- * 補助用 JS：
- * - オープニング：閉店後のスーパーの地下倉庫（3D）から暗転なしで操作開始 → 奥の鉄扉 [E] → Level 0。
- *   踏み込むと背後で鉄扉が閉まり、見ていないうちにただの壁になる（戻れない）
- * - 無限チャンク（api_chunk.php）＋ 13×13 視界カリング描画
- * - プレイ中は HUD なし（中央の点と [E] の案内だけ）。ESC / ロック解除で一時停止メニュー（設定は localStorage）
- * - WASD 歩行 / Shift ダッシュ（疲れると遅くなり、画面の隅がわずかに暗く脈打つ） / F 懐中電灯 / 右クリック ズーム / E 調べる
- * - 扉の開閉・エレベーター（準備中：稼働音だけ）・くぐる壁穴（近づくと屈む）・無音の部屋
- * - 2.5〜3m 融合体 AI ＆ 規制モード（巨大犬）＋ 画面端赤/ピンク点滅
- * - 自販機（冷たい白い缶でスタミナ回復）・図書館の本・アーケード筐体・調査報告書・Web Audio 環境音
+ * 補助用 JS（描画は three_world.js、セルの生成は PHP）：
+ * - 導入ムービー（暗転カットなし・自動）：真っ暗な地下倉庫 → 鉄扉をくぐる → 背後で扉が閉まって壁になる →
+ *   暗闇で照明のスイッチを押す → 振り返った瞬間に蛍光灯が近い順に一斉に点き、そのまま操作がプレイヤーに渡る
+ * - プレイ中の表示は中央の点と [E] の案内だけ。スタミナ切れは足が遅くなるのと画面の隅の脈打つ暗がりだけ。懐中電灯は無い
+ * - ESC で一時停止メニュー（探索に戻る / 設定：マウス感度・カメラの揺れ・画質・音量・規制モード / 探索を終える）
+ * - エリア：Level 0（固定のスタート）から、エレベーター（▲ だけ。表示は上がっていくのに地下へ降りている）・
+ *   床の穴・融合体に捕まる、でランダムな別のエリアへ。穴と捕獲は暗転 → 目覚めの演出
+ * - 無限図書館の本：青空文庫（api_book.php）・テスターの観測記録（api_log.php）。生成り紙の見開き、[E] / ESC で閉じる
+ * - 観測記録：滞在時間・移動距離・疾走回数・異常区画での立ち止まり・融合体との接触・終了状態を自動で送る
+ *   （定期送信＋タブを閉じたとき sendBeacon）。フリーテキストは無い
+ * - 階段だけの吹き抜け：上っても下りても同じ踊り場に戻される
  */
-import { createWorld } from "./three_world.js";
+import { createWorld, STAIR } from "./three_world.js";
 
 (function () {
   const boot = JSON.parse(document.getElementById("boot-data")?.textContent || "{}");
-  const root = document.documentElement;
   const viewport = document.getElementById("viewport");
   const dangerPulse = document.getElementById("danger-pulse");
   const interactPrompt = document.getElementById("interact-prompt");
+  const blackout = document.getElementById("blackout");
+  const eyelids = document.getElementById("eyelids");
+  const caption = document.getElementById("op-caption");
 
   const CELL_SIZE = boot.cellSize || 340;
+  const CS = CELL_SIZE;
   const SEED = boot.seed || 20261211;
   const IS_REAL_DAY = boot.isRealDay ? 1 : 0;
+  const AREAS = ["library", "pool", "hospital", "parking", "dreamcore", "culdesac"];
+  const AREA_NAME = {
+    lobby: "Level 0（ロビー）", library: "無限図書館", pool: "プール／地下貯水池", hospital: "歪な病院",
+    parking: "深夜の無人駐車場", dreamcore: "偽物の青空と芝生", culdesac: "夜の袋小路",
+  };
+  // 蛍光灯の唸りの大きさ（エリアごと。偽物の青空は完全な無音）
+  const HUM = { lobby: 1, warehouse: 0.5, library: 0.35, pool: 0.6, reservoir: 0.3, hospital: 0.8, parking: 0.22, dreamcore: 0, culdesac: 0.1, cab: 0.7 };
 
-  // セルキャッシュ（key = "gx,gz"）
+  // ---- セルのキャッシュと 13×13 の描画範囲 ----
   const cellMap = new Map();
-  // 描画半径（セル数）。13×13。index.php の初期ウィンドウ・api_chunk.php の上限と揃える
   const VIEW_RADIUS = 6;
-  // 取得済みの座標（通行不可で null のセルも含む）。未取得の判定に使う
   const fetchedArea = new Set();
-  function markFetched(cx, cz, r) {
-    for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) fetchedArea.add(`${cx + dx},${cz + dz}`);
-  }
   const mountedCells = new Set();
   let lastChunkKey = "";
   let fetchingChunk = false;
+  let area = "lobby";
+  let areaGen = 0;            // エリアを入れ替えるたびに増やす（古いチャンクの応答を捨てる）
 
-  // カメラ＆プレイヤー状態
-  let inOpening = true;
-  let modalOpen = false;
-  // 開始位置：地下倉庫 (0,4) の手前。北（-z）の突き当たり (0,0) の北の辺に鉄扉
-  let camX = CELL_SIZE * 0.5;
-  let camZ = CELL_SIZE * 4.35;
-  let camYaw = 0;
-  let camPitch = 0;
-  let stepPhase = 0;
-  let stamina = 100;
-  let exhausted = false;
-  let flashlightOn = true;
-  let paused = false;
-  let pausedAt = 0;
-  let bobAmp = 0;       // 歩いている間だけ 1 に近づく（止まると揺れが収まる）
-  let eyeDrop = 0;      // 低い壁穴の前で屈んだ量（m）
-  let fatigueLevel = 0;
-  // 鉄扉の状態（registerCells が最初に使うので、ここで宣言する）
-  let sealState = 0;   // 0：倉庫側 / 1：閉まった / 2：壁になった
-  let sealClosedAt = 0;
-  let dogMode = false;
-  let dragging = false;
+  // ---- プレイヤー ----
+  // phase：intro（導入ムービー）/ play / ride（エレベーターで移動中）/ fall・caught（暗転まで）/ wake（目覚め）/ ended
+  let phase = "intro";
+  let camX = CS * 0.5, camZ = CS * 2.6, camYaw = 0, camPitch = 0;
+  let stepPhase = 0, stamina = 100, exhausted = false, sprinting = false;
+  let paused = false, pausedAt = 0, modalOpen = false, bookOpen = false;
+  let bobAmp = 0, eyeDrop = 0, stairRise = 0, fatigueLevel = 0;
+  let dogMode = false, dragging = false;
   const keys = new Set();
+  let sealState = 0;          // 0：倉庫側 / 1：扉が閉まった / 2：壁になった
+  let playStartedAt = 0;      // 敵の出現タイマーの起点（操作を渡した時刻・エリアに着いた時刻）
 
-  // 統計（調査報告書用）
-  const stats = {
-    maxDepth: 0,
-    biomes: new Set(),
-    booksRead: 0,
-    cansDrunk: 0,
-    arcadesPlayed: 0,
-    caughtCount: 0,
-  };
-
-  // 2.5〜3m エンティティ状態
-  const entity = {
-    active: false,
-    x: CELL_SIZE * 4.5,
-    z: CELL_SIZE * -4.5,
-    chasing: false,
-    cooldownUntil: 0,
-    lastSeen: null,      // 最後に見えた位置 { x, z }
-    lostAt: 0,
-  };
-  // 敵の出現：Level 0 では距離ではなく、プレイ開始から一定時間後に遠く（霧の外）へ現れる
+  // ---- エンティティ（融合体）：見えたら追う（歩き 500 より少し速く、走り 780 より遅い） ----
+  const entity = { active: false, x: 0, z: 0, chasing: false, lastSeen: null, lostAt: 0 };
   const ENTITY_SPAWN_MS = 45000;
   const ENTITY_SPAWN_CELLS = 6;
-  // 敵の速さ（px/秒）。歩き 500・走り 780 より明確に遅く、歩いて逃げ切れる
-  const ENTITY_SPEED_CHASE = 400;
-  const ENTITY_SPEED_ROAM = 140;
-  const ENTITY_SPEED_SEARCH = 260;      // 見失った地点へ向かう速さ
-  const ENTITY_GIVEUP_MS = 3500;        // 見失ってからあきらめるまで
-  let playStartedAt = 0;
-  // 捕獲後の無敵時間と、敵を再配置する距離（セル数）
-  const CAUGHT_INVINCIBLE_MS = 9000;
-  const RESPAWN_MIN_CELLS = 10;
-  const RESPAWN_MAX_CELLS = 12;
+  const ENTITY_SPEED_CHASE = 545;
+  const ENTITY_SPEED_ROAM = 170;
+  const ENTITY_SPEED_SEARCH = 330;
+  const ENTITY_GIVEUP_MS = 3500;
+  const ENTITY_DETECT = 700;
 
-  // [E] インタラクトの反応距離（px = cm）。プロップの正面からこの距離以内だけ反応する
   const INTERACT_RANGE = 120;
-  // 自販機 1 台から白い缶が出る回数の上限（以降は本当に売切）
   const VENDING_MAX_CANS = 2;
-  const vendingDispensed = new Map(); // セルキー → 出た本数
+  const vendingDispensed = new Map();
 
-  // 設定（マウス感度・歩行の揺れ・画質・音量）。localStorage に保存
+  // ---- 観測記録（自動。api_log.php） ----
+  const obsId = (() => {
+    const a = new Uint8Array(12);
+    (window.crypto || {}).getRandomValues?.(a);
+    return [...a].map((b) => b.toString(16).padStart(2, "0")).join("") || Math.random().toString(16).slice(2).padEnd(24, "0");
+  })();
+  const obs = { t: 0, dist: 0, sprints: 0, stops: 0, contacts: 0, falls: 0, rides: 0, areas: new Set(["lobby"]), status: "observing" };
+  let stillFor = 0, stopCounted = false;
+
+  // ---- 階（エレベーターの表示は上がっていくが、実際は地下へ降りている） ----
+  let indicatorNum = 1;       // かごの表示（1F → 2F → …）
+  let basement = 0;           // 本当の深さ（B?F）
+
+  // ---- 設定（localStorage） ----
   const SETTINGS_KEY = "liminal.settings";
   const SENS_DEFAULT = 0.22;
-  const settings = { sens: Number(localStorage.getItem("liminal.mouseSens")) || SENS_DEFAULT, bob: true, quality: "auto", volume: 0.6 };
+  const settings = { sens: SENS_DEFAULT, bob: true, quality: "auto", volume: 0.6 };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")); } catch (e) {}
   const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {} };
 
-  // 1. オープニング：地下倉庫（Three.js のライブ描画）をゆっくり漂うカメラで見せる。
-  //    ボタンでカメラをプレイヤーの視点まで滑らかに動かし（暗転なし）、そのまま操作開始
-  const opStage = document.getElementById("opening-stage");
-  const OPENING_POSE = { x: CELL_SIZE * 0.64, z: CELL_SIZE * 4.8, yaw: -9, pitch: 3 };
-  const ENTER_MS = 1600;
-  const OPENING_EXPOSURE = 0.8;
-  const openingT0 = performance.now();
-  let openingPose = { ...OPENING_POSE };
-  let entering = null; // { t0, from }
-  function openingCamera(now) {
-    if (entering) {
-      const k = Math.min(1, (now - entering.t0) / ENTER_MS);
-      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // ease-in-out
-      const f = entering.from;
-      const bob = settings.bob ? Math.sin(k * Math.PI * 4) * 3 * (1 - k) : 0; // 踏み出す足取り
-      world.setCamera(f.x + (camX - f.x) * e, f.z + (camZ - f.z) * e, f.yaw + (camYaw - f.yaw) * e, f.pitch + (camPitch - f.pitch) * e, bob);
-      world.setExposure(OPENING_EXPOSURE + (1 - OPENING_EXPOSURE) * e);
-      if (k >= 1) finishOpening();
-      return;
-    }
-    const t = (now - openingT0) / 1000;
-    openingPose = {
-      x: OPENING_POSE.x + Math.sin(t * 0.21) * 10,
-      z: OPENING_POSE.z - Math.min(t * 2, 20),
-      yaw: OPENING_POSE.yaw + Math.sin(t * 0.13) * 6,
-      pitch: OPENING_POSE.pitch + Math.sin(t * 0.3) * 0.8,
-    };
-    world.setCamera(openingPose.x, openingPose.z, openingPose.yaw, openingPose.pitch, 0);
-    // 古い蛍光灯：たまに一瞬暗くなる
-    world.setExposure(OPENING_EXPOSURE * (Math.random() < 0.012 ? 0.6 : 1));
-  }
-
-  function finishOpening() {
-    if (!inOpening) return;
-    inOpening = false;
-    entering = null;
-    world.setExposure(1);
-    applyCamera();
-    document.body.classList.remove("in-opening");
-    opStage?.classList.add("hidden");
-  }
-
-  document.getElementById("btn-open-door")?.addEventListener("click", () => {
-    if (!inOpening || entering) return;
-    entering = { t0: performance.now(), from: { ...openingPose } };
-    opStage?.classList.add("fade-out");
-    startAudio();
-    lockPointer(); // クリック（ユーザー操作）の中で要求する。失敗してもドラッグで視点を動かせる
+  // ---- 描画レイヤー ----
+  const world = createWorld({
+    container: viewport, cellSize: CS, models: Array.isArray(boot.models) ? boot.models : null,
+    // 犬の写真も同一オリジンのプロキシ経由（失敗してもコンソールにエラーを出さない）
+    dogUrl: boot.ctx?.dog?.ok ? `api_visuals.php?u=${encodeURIComponent(boot.ctx.dog.url)}` : "",
   });
-
-  // 2. セル描画は Three.js レイヤー（three_world.js）に移行。ここではセルデータの登録とカリングのみ行う
-  // 額縁絵画の画像は api_art.php 経由で同一オリジンにする（WebGL テクスチャは CORS なしの外部画像を使えない）
-  const artSrc = boot.ctx?.art?.ok && boot.ctx.art.url ? `api_art.php?u=${encodeURIComponent(boot.ctx.art.url)}` : "";
-  const world = createWorld({ container: viewport, cellSize: CELL_SIZE, artUrl: artSrc, models: Array.isArray(boot.models) ? boot.models : null });
   world.setQuality(settings.quality);
-  // 額縁に掛ける名画の一覧（Art Institute of Chicago、だめなら Met）。届いた順に各額縁へ
-  fetch("api_art.php?list=1")
+  world.setPower(false);     // Level 0 の照明は導入ムービーのスイッチまで消えている
+  // 屋内の額縁・掲示板・モニターの写真（5 種の API の共通プール）
+  // 一覧が取れなければ（API の全滅・通信エラー）全枠を文字化けにする
+  fetch("api_visuals.php?list=1")
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (d?.items?.length || d?.met?.length) world.setArtList(d.items, d.met); })
-    .catch(() => {});
-  // ?debug=1 のときだけ、検証用に描画レイヤーとセルデータを公開する
-  if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
-    world, cellMap,
-    teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
-    entity, canStand: (x, z) => canStand(x, z), lineOfSight: (...a) => lineOfSight(...a),
-    state: () => ({
-      inOpening, paused, modalOpen, sealState, camX, camZ, camYaw, stamina, exhausted, eyeDrop, fatigue: fatigueLevel,
-      interact: activeInteract?.kind || null, interactKey: activeInteractKey,
-      prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent,
-    }),
-    interact: () => triggerInteract(), setPaused: (p) => setPaused(p), keys,
-    setStamina(v) { stamina = v; exhausted = v <= 1; },
-  };
+    .then((d) => world.setVisualList(d?.items || []))
+    .catch(() => world.setVisualList([]));
 
-  function registerCells(cells) {
-    for (const c of cells || []) {
-      cellMap.set(`${c.gx},${c.gz}`, sealPatch(c));
+  // ---- セルの登録・描画範囲 ----
+  // 導入ムービーの照明スイッチ（Level 0 側、鉄扉の横）と、閉まった鉄扉を壁にする差し替え
+  function sealPatch(c) {
+    if (!c || c.area !== "lobby") return c;
+    if (c.gx === 0 && c.gz === -1) c.lightSwitch = "S";
+    if (sealState < 2) return c;
+    if (c.gx === 0 && c.gz === 0) {
+      c.walls.N = true;
+      if (c.edges) delete c.edges.N;
+      if (c.steps) delete c.steps.N;
+      c.interact = null;
     }
+    if (c.gx === 0 && c.gz === -1) c.walls.S = true;
+    return c;
   }
-
-  // 13×13 視界カリング（カメラ周囲のみ Three.js に展開）
+  function registerCells(cells) {
+    for (const c of cells || []) cellMap.set(`${c.gx},${c.gz}`, sealPatch(c));
+  }
+  function markFetched(cx, cz, r) {
+    for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) fetchedArea.add(`${cx + dx},${cz + dz}`);
+  }
   function updateVisibleChunks(cx, cz) {
     const needed = new Set();
-    const radius = VIEW_RADIUS;
-    for (let dz = -radius; dz <= radius; dz++) {
-      for (let dx = -radius; dx <= radius; dx++) {
+    for (let dz = -VIEW_RADIUS; dz <= VIEW_RADIUS; dz++) {
+      for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
         const key = `${cx + dx},${cz + dz}`;
-        if (cellMap.has(key)) {
-          needed.add(key);
-          if (!mountedCells.has(key)) {
-            world.mountCell(cellMap.get(key));
-            mountedCells.add(key);
-          }
-        }
+        if (!cellMap.has(key)) continue;
+        needed.add(key);
+        if (!mountedCells.has(key)) { world.mountCell(cellMap.get(key)); mountedCells.add(key); }
       }
     }
     for (const key of mountedCells) {
-      if (!needed.has(key)) {
-        world.unmountCell(key);
-        mountedCells.delete(key);
-      }
+      if (!needed.has(key)) { world.unmountCell(key); mountedCells.delete(key); }
     }
   }
-
+  async function fetchChunk(forArea, cx, cz) {
+    const res = await fetch(`api_chunk.php?seed=${SEED}&cx=${cx}&cz=${cz}&radius=${VIEW_RADIUS}&day=${IS_REAL_DAY}&area=${forArea}`);
+    const data = await res.json();
+    return data && data.ok ? data.cells : null;
+  }
   async function ensureChunkAround(cx, cz) {
     const key = `${cx},${cz}`;
     if (key === lastChunkKey || fetchingChunk) return;
     lastChunkKey = key;
     updateVisibleChunks(cx, cz);
-
-    // 未取得の座標があれば PHP サーバーから 13×13 チャンク取得
-    // （通行不可のセルは API が返さないので cellMap ではなく fetchedArea で判定する）
     let missing = false;
     for (let dz = -VIEW_RADIUS; dz <= VIEW_RADIUS && !missing; dz++) {
       for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
-        if (!fetchedArea.has(`${cx + dx},${cz + dz}`)) {
-          missing = true;
-          break;
-        }
+        if (!fetchedArea.has(`${cx + dx},${cz + dz}`)) { missing = true; break; }
       }
     }
     if (!missing) return;
-
     fetchingChunk = true;
+    const gen = areaGen;
     try {
-      const res = await fetch(`api_chunk.php?seed=${SEED}&cx=${cx}&cz=${cz}&radius=${VIEW_RADIUS}&day=${IS_REAL_DAY}`);
-      const data = await res.json();
-      if (data && data.ok) {
-        registerCells(data.cells);
+      const cells = await fetchChunk(area, cx, cz);
+      if (cells && gen === areaGen) {
+        registerCells(cells);
         markFetched(cx, cz, VIEW_RADIUS);
         updateVisibleChunks(cx, cz);
       }
@@ -242,40 +170,27 @@ import { createWorld } from "./three_world.js";
       // オフライン時は既存キャッシュで継続
     } finally {
       fetchingChunk = false;
+      if (gen !== areaGen) lastChunkKey = "";
     }
   }
-
-  // 初期チャンク登録
   registerCells(boot.cells);
-  markFetched(0, 0, boot.viewRadius || 4);
+  markFetched(0, 0, boot.viewRadius || VIEW_RADIUS);
   updateVisibleChunks(0, 0);
 
-  // 3. 当たり判定（壁の厚み＋角すり抜け防止）
-  function getCurrentCell(x = camX, z = camZ) {
-    const gx = Math.floor(x / CELL_SIZE);
-    const gz = Math.floor(z / CELL_SIZE);
-    return cellMap.get(`${gx},${gz}`) || null;
-  }
-
+  // ---- 当たり判定 ----
+  const cellAt = (x = camX, z = camZ) => cellMap.get(`${Math.floor(x / CS)},${Math.floor(z / CS)}`) || null;
   function canStand(x, z) {
-    const gx = Math.floor(x / CELL_SIZE);
-    const gz = Math.floor(z / CELL_SIZE);
+    const gx = Math.floor(x / CS), gz = Math.floor(z / CS);
     const cell = cellMap.get(`${gx},${gz}`);
     if (!cell) return false;
-    if (world.blocked(x, z)) return false; // 自販機・柱などの立体プロップ
-
+    if (world.blocked(x, z)) return false;
     const margin = 52;
-    const lx = x - gx * CELL_SIZE;
-    const lz = z - gz * CELL_SIZE;
-
+    const lx = x - gx * CS, lz = z - gz * CS;
     if (cell.walls.N && lz < margin) return false;
-    if (cell.walls.S && lz > CELL_SIZE - margin) return false;
+    if (cell.walls.S && lz > CS - margin) return false;
     if (cell.walls.W && lx < margin) return false;
-    if (cell.walls.E && lx > CELL_SIZE - margin) return false;
-
-    const nearN = lz < margin, nearS = lz > CELL_SIZE - margin;
-    const nearW = lx < margin, nearE = lx > CELL_SIZE - margin;
-    // 角：斜め隣が無い、または角に接する隣のセルの壁（途中で途切れる仕切り壁の端）がある
+    if (cell.walls.E && lx > CS - margin) return false;
+    const nearN = lz < margin, nearS = lz > CS - margin, nearW = lx < margin, nearE = lx > CS - margin;
     const wallAt = (dx, dz, side) => cellMap.get(`${gx + dx},${gz + dz}`)?.walls?.[side];
     const corner = (dx, dz, sx, sz) => !cellMap.has(`${gx + dx},${gz + dz}`)
       || wallAt(dx, 0, sz) || wallAt(0, dz, sx) || wallAt(dx, dz, sz === "N" ? "S" : "N") || wallAt(dx, dz, sx === "W" ? "E" : "W");
@@ -283,41 +198,31 @@ import { createWorld } from "./three_world.js";
     if (nearN && nearE && corner(1, -1, "E", "N")) return false;
     if (nearS && nearW && corner(-1, 1, "W", "S")) return false;
     if (nearS && nearE && corner(1, 1, "E", "S")) return false;
-
     return true;
   }
 
-  // 4. カメラ更新・最寄りインタラクト検出
-  let activeInteract = null;
-  let activeInteractKey = "";
-
-  function vendingLeft(key) {
-    return VENDING_MAX_CANS - (vendingDispensed.get(key) || 0);
-  }
+  // ---- [E] の対象 ----
+  let activeInteract = null, activeInteractKey = "";
+  const vendingLeft = (key) => VENDING_MAX_CANS - (vendingDispensed.get(key) || 0);
   function interactLabel(it, key) {
-    if (it.kind === "vending") {
-      return vendingLeft(key) > 0 ? "[E] 売切ランプの点いたボタンを押す" : "……もう何も出てこない";
-    }
+    if (it.kind === "vending") return vendingLeft(key) > 0 ? "[E] 売切ランプの点いたボタンを押す" : "……もう何も出てこない";
     if (it.kind === "door" || it.kind === "door_fake") return world.isDoorOpen(key) ? "[E] 扉を閉める" : "[E] 扉を開ける";
     if (it.kind === "steel_door") return world.isDoorOpen(key) ? "" : it.label;
+    if (it.kind === "elevator") return elevCalled ? "" : it.label;
+    if (it.kind === "elevator_in") return phase === "ride" ? "" : it.label;
     return it.label;
   }
-  // 一時的な一言（エレベーターなど）。[E] の案内の位置に数秒だけ出す
   let promptMsg = "", promptMsgUntil = 0;
-  function flashPrompt(text, ms = 3800) {
-    promptMsg = text;
-    promptMsgUntil = performance.now() + ms;
-    applyCamera();
-  }
+  function flashPrompt(text, ms = 3200) { promptMsg = text; promptMsgUntil = performance.now() + ms; }
 
-  // 低い壁穴（crawl）に近づくと屈む量（m）。自分のセルの辺と、隣のセルが持つ向かいの辺を見る
+  // 低い壁穴（crawl）に近づくと屈む量（m）
   function crawlDropTarget() {
-    const gx = Math.floor(camX / CELL_SIZE), gz = Math.floor(camZ / CELL_SIZE);
-    const lx = camX - gx * CELL_SIZE, lz = camZ - gz * CELL_SIZE;
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+    const lx = camX - gx * CS, lz = camZ - gz * CS;
     const cell = cellMap.get(`${gx},${gz}`);
-    const sides = [["N", lz, lx, 0, -1, "S"], ["S", CELL_SIZE - lz, lx, 0, 1, "N"], ["W", lx, lz, -1, 0, "E"], ["E", CELL_SIZE - lx, lz, 1, 0, "W"]];
+    const sides = [["N", lz, lx, 0, -1, "S"], ["S", CS - lz, lx, 0, 1, "N"], ["W", lx, lz, -1, 0, "E"], ["E", CS - lx, lz, 1, 0, "W"]];
     for (const [dir, d, along, dx, dz, opp] of sides) {
-      if (d > 100 || Math.abs(along - CELL_SIZE / 2) > 75) continue;
+      if (d > 100 || Math.abs(along - CS / 2) > 75) continue;
       if (cell?.edges?.[dir] === "crawl" || cellMap.get(`${gx + dx},${gz + dz}`)?.edges?.[opp] === "crawl") {
         return 0.7 * Math.min(1, Math.max(0, (100 - d) / 55));
       }
@@ -325,92 +230,96 @@ import { createWorld } from "./three_world.js";
     return 0;
   }
 
+  // 階段だけの吹き抜け：上り階段（西半分）・下り階段（東半分）の上にいると目の高さが変わる。
+  // 上り切る／下り切る直前でまばたき 1 回 → 同じ踊り場（入口）に戻される
+  function stairState() {
+    const cell = cellAt();
+    if (!cell?.props?.includes("stairwell")) return null;
+    const ux = (camX - (cell.gx + 0.5) * CS) / 100, uz = (camZ - (cell.gz + 0.5) * CS) / 100;
+    const half = STAIR.run / 2;
+    if (Math.abs(uz) > half) return { rise: 0 };
+    if (ux > STAIR.ux0 && ux < STAIR.ux1) {
+      const k = (half - uz) / STAIR.run;           // 南端 0 → 北端 1
+      return { rise: k * STAIR.rise, k, up: true, cell };
+    }
+    if (ux > STAIR.wx0 && ux < STAIR.wx1) {
+      const k = (uz + half) / STAIR.run;           // 北端 0 → 南端 1
+      return { rise: -k * STAIR.rise, k, up: false, cell };
+    }
+    return { rise: 0 };
+  }
+  let stairBlinkAt = 0;
+  function updateStairs() {
+    const st = stairState();
+    const target = st ? st.rise : 0;
+    stairRise += (target - stairRise) * 0.35;
+    if (st?.k > 0.7 && performance.now() - stairBlinkAt > 1200) {
+      stairBlinkAt = performance.now();
+      blink(260);
+      const c = st.cell, half = STAIR.run / 2;
+      const ux = st.up ? (STAIR.ux0 + STAIR.ux1) / 2 : (STAIR.wx0 + STAIR.wx1) / 2;
+      const uz = st.up ? half + 0.05 : -half - 0.05;
+      camX = (c.gx + 0.5) * CS + ux * 100;
+      camZ = (c.gz + 0.5) * CS + uz * 100;
+      stairRise = 0;
+      playStep(0.5);
+    }
+  }
+
+  // ---- カメラ・周囲の判定 ----
   function applyCamera() {
-    root.style.setProperty("--cam-x", camX.toFixed(1) + "px");
-    root.style.setProperty("--cam-z", camZ.toFixed(1) + "px");
-    root.style.setProperty("--cam-yaw", camYaw.toFixed(1) + "deg");
-    root.style.setProperty("--cam-pitch", camPitch.toFixed(1) + "deg");
-    // 歩行の揺れ：上下 ±3.5cm と、左右への小さな重心移動（±1.2cm、歩幅の半分の周期）。設定でオフにできる
     const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
     const sway = settings.bob ? Math.sin(stepPhase / 2) * 1.2 * bobAmp : 0;
-    if (!inOpening) world.setCamera(camX, camZ, camYaw, camPitch, bobV, sway, eyeDrop);
-
-    const gx = Math.floor(camX / CELL_SIZE);
-    const gz = Math.floor(camZ / CELL_SIZE);
+    if (phase !== "intro" && phase !== "wake") world.setCamera(camX, camZ, camYaw, camPitch, bobV + rideShake(), sway, eyeDrop - stairRise);
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
     ensureChunkAround(gx, gz);
-
     const cell = cellMap.get(`${gx},${gz}`);
     if (cell) {
       document.body.dataset.biome = cell.biome;
       world.setBiome(cell);
-      stats.biomes.add(cell.biomeName);
-      // DEPTH は階層で決まる（Level 0 の間は 0m）。画面には出さず、調査報告書にだけ載せる
-      if (cell.depth > stats.maxDepth) stats.maxDepth = cell.depth;
-      // 蛍光灯の唸り：無音の部屋に入った瞬間だけ完全に途切れる
-      if (!inOpening) setHum(cell.silent ? 0 : cell.biome === "warehouse" ? 0.5 : 1);
+      if (phase !== "intro") setHum(cell.silent ? 0 : HUM[cell.biome] ?? HUM[area] ?? 0.5);
     }
-
-    // プレイ開始から一定時間で、霧の外の通れる場所にエンティティ出現（距離・深さでは決めない）
-    if (!entity.active && !inOpening && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
+    // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
+    if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
       const spot = farSpot(ENTITY_SPAWN_CELLS);
-      if (spot) {
-        entity.active = true;
-        entity.x = spot.x;
-        entity.z = spot.z;
-      }
+      if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null });
     }
-
-    // 周囲 3×3 から、プロップの正面が INTERACT_RANGE 以内にある最寄りの対象を検出
-    // （セル中心ではなく実際の置き場所で測るので、離れればすぐ消え、隣の対象を奪わない）
+    // 周囲 3×3 から、正面が INTERACT_RANGE 以内の最寄りの対象
     activeInteract = null;
     activeInteractKey = "";
-    let bestDist = INTERACT_RANGE;
+    let best = INTERACT_RANGE;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const key = `${gx + dx},${gz + dz}`;
         const c = cellMap.get(key);
-        if (c && c.interact) {
-          const at = world.interactPoint(key) || { x: (c.gx + 0.5) * CELL_SIZE, z: (c.gz + 0.5) * CELL_SIZE };
-          const d = Math.hypot(at.x - camX, at.z - camZ);
-          if (d < bestDist) {
-            bestDist = d;
-            activeInteract = c.interact;
-            activeInteractKey = key;
-          }
-        }
+        if (!c?.interact) continue;
+        const at = world.interactPoint(key) || { x: (c.gx + 0.5) * CS, z: (c.gz + 0.5) * CS };
+        const d = Math.hypot(at.x - camX, at.z - camZ);
+        if (d < best) { best = d; activeInteract = c.interact; activeInteractKey = key; }
       }
     }
     if (interactPrompt) {
-      const label = performance.now() < promptMsgUntil ? promptMsg
-        : activeInteract ? interactLabel(activeInteract, activeInteractKey) : "";
-      if (label && !modalOpen && !inOpening && !paused) {
-        interactPrompt.textContent = label;
-        interactPrompt.classList.remove("hidden");
-      } else {
-        interactPrompt.classList.add("hidden");
-      }
+      const label = performance.now() < promptMsgUntil ? promptMsg : activeInteract ? interactLabel(activeInteract, activeInteractKey) : "";
+      const show = label && !modalOpen && !bookOpen && !paused && (phase === "play" || phase === "ride");
+      interactPrompt.textContent = show ? label : "";
+      interactPrompt.classList.toggle("hidden", !show);
     }
   }
-
-  // プレイヤーから n セルほど離れた、読み込み済みの床のセル中心（見つからなければ null）
   function farSpot(n) {
     for (let t = 0; t < 24; t++) {
       const ang = Math.random() * Math.PI * 2;
-      const gx = Math.floor(camX / CELL_SIZE + Math.cos(ang) * n);
-      const gz = Math.floor(camZ / CELL_SIZE + Math.sin(ang) * n);
+      const gx = Math.floor(camX / CS + Math.cos(ang) * n), gz = Math.floor(camZ / CS + Math.sin(ang) * n);
       const c = cellMap.get(`${gx},${gz}`);
-      if (c && c.biome !== "warehouse") return { x: (gx + 0.5) * CELL_SIZE, z: (gz + 0.5) * CELL_SIZE };
+      if (c && c.biome !== "warehouse" && c.zone !== "cab") return { x: (gx + 0.5) * CS, z: (gz + 0.5) * CS };
     }
     return null;
   }
-
-  // 見通しの判定：2 点を結ぶ線が壁・未生成のセルを横切らないか（セル単位でたどる）
   function lineOfSight(x0, z0, x1, z1) {
     const steps = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 40);
-    let pgx = Math.floor(x0 / CELL_SIZE), pgz = Math.floor(z0 / CELL_SIZE);
+    let pgx = Math.floor(x0 / CS), pgz = Math.floor(z0 / CS);
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      const gx = Math.floor((x0 + (x1 - x0) * t) / CELL_SIZE), gz = Math.floor((z0 + (z1 - z0) * t) / CELL_SIZE);
+      const gx = Math.floor((x0 + (x1 - x0) * t) / CS), gz = Math.floor((z0 + (z1 - z0) * t) / CS);
       if (gx === pgx && gz === pgz) continue;
       const from = cellMap.get(`${pgx},${pgz}`), to = cellMap.get(`${gx},${gz}`);
       if (!from || !to) return false;
@@ -418,255 +327,466 @@ import { createWorld } from "./three_world.js";
       if (gx < pgx && from.walls.W) return false;
       if (gz > pgz && from.walls.S) return false;
       if (gz < pgz && from.walls.N) return false;
-      if (gx !== pgx && gz !== pgz) {
-        // 斜めにまたいだ：間の 2 セルのどちらかが抜けていれば見える
-        const a = cellMap.get(`${gx},${pgz}`), b = cellMap.get(`${pgx},${gz}`);
-        if (!a && !b) return false;
-      }
+      if (gx !== pgx && gz !== pgz && !cellMap.get(`${gx},${pgz}`) && !cellMap.get(`${pgx},${gz}`)) return false;
       pgx = gx; pgz = gz;
     }
     return true;
   }
 
-  // 5. エンティティ AI（ゆっくり徘徊 → 見えたら追う。歩き・走りより遅い。
-  //    壁の陰に入って見失わせると、最後に見た場所へ向かってからあきらめる → 角を曲がって巻ける）
+  // ---- 融合体の AI：徘徊 → 見えたら追う → 見失ったら最後に見た場所へ → あきらめる。捕まったら別の階で目を覚ます ----
   function updateEntity(dt) {
-    if (!entity.active || inOpening || modalOpen || paused) return;
-
-    // 捕獲直後の無敵時間：敵は遠くで止まり、追跡も捕獲もしない
-    if (performance.now() < entity.cooldownUntil) {
-      entity.chasing = false;
-      entity.lastSeen = null;
-      world.setEntity(true, entity.x, entity.z);
-      if (dangerPulse) dangerPulse.style.opacity = "0";
-      return;
-    }
-
+    if (!entity.active || phase !== "play" || modalOpen || bookOpen || paused) return;
     const now = performance.now();
-    const dx = camX - entity.x;
-    const dz = camZ - entity.z;
-    const dist = Math.hypot(dx, dz);
-
-    // 懐中電灯が ON だと遠くから見つかりやすい（OFF なら隠れやすい）。見通しが無ければ気づかない（ごく近くを除く）
-    const detectRange = flashlightOn ? 850 : 420;
-    const sees = dist < detectRange && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
-    if (sees) {
-      entity.chasing = true;
-      entity.lastSeen = { x: camX, z: camZ };
-      entity.lostAt = 0;
-    } else if (entity.chasing) {
+    const dist = Math.hypot(camX - entity.x, camZ - entity.z);
+    const sees = dist < ENTITY_DETECT && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
+    if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; }
+    else if (entity.chasing) {
       if (!entity.lostAt) entity.lostAt = now;
-      if (now - entity.lostAt > ENTITY_GIVEUP_MS) {
-        entity.chasing = false;
-        entity.lastSeen = null;
-      }
+      if (now - entity.lostAt > ENTITY_GIVEUP_MS) { entity.chasing = false; entity.lastSeen = null; }
     }
-
-    // 移動先：見えていればプレイヤー、見失っていれば最後に見た場所、それ以外はプレイヤーの方へゆっくり徘徊
     let tx = camX, tz = camZ, speed = ENTITY_SPEED_ROAM;
     if (sees) speed = ENTITY_SPEED_CHASE;
-    else if (entity.chasing && entity.lastSeen) {
-      tx = entity.lastSeen.x; tz = entity.lastSeen.z; speed = ENTITY_SPEED_SEARCH;
-    }
+    else if (entity.chasing && entity.lastSeen) { tx = entity.lastSeen.x; tz = entity.lastSeen.z; speed = ENTITY_SPEED_SEARCH; }
     const mx = tx - entity.x, mz = tz - entity.z, md = Math.hypot(mx, mz);
-    if (md > 40) {
-      entity.x += (mx / md) * speed * dt;
-      entity.z += (mz / md) * speed * dt;
-    }
-
-    // 常にプレイヤーのほうを向く（Three.js 側で回転）
+    if (md > 40) { entity.x += (mx / md) * speed * dt; entity.z += (mz / md) * speed * dt; }
     world.setEntity(true, entity.x, entity.z);
+    if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / 800)).toFixed(2);
+    if (dist < 85) startTransition("caught");
+  }
+  function hideEntity() {
+    Object.assign(entity, { active: false, chasing: false, lastSeen: null });
+    world.setEntity(false, 0, 0);
+    if (dangerPulse) dangerPulse.style.opacity = "0";
+  }
 
-    // 画面端の赤 / ピンク点滅（距離が近いほど強い）
-    if (dangerPulse) {
-      const intensity = Math.max(0, Math.min(0.85, 1 - dist / 800));
-      dangerPulse.style.opacity = intensity.toFixed(2);
+  // ---- エリアの入れ替え ----
+  function pickArea() {
+    const pool = AREAS.filter((a) => a !== area);
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  // 新しいエリアのセル（スタート付近）を読み、世界を作り直す。カメラは呼び出し側で置く
+  async function loadArea(next) {
+    const cells = await fetchChunk(next, 0, 0).catch(() => null);
+    if (!cells) return false;
+    areaGen++;
+    world.resetWorld();
+    cellMap.clear();
+    fetchedArea.clear();
+    mountedCells.clear();
+    lastChunkKey = "";
+    area = next;
+    obs.areas.add(next);
+    registerCells(cells);
+    markFetched(0, 0, VIEW_RADIUS);
+    world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
+    world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
+    updateVisibleChunks(0, 0);
+    world.setBiome(cellMap.get("0,0"));
+    world.setPlateText(`B${Math.max(1, basement)}F`, `地下 ${Math.max(1, basement)} 階`);
+    world.setElevatorFloor(`${indicatorNum}F`);
+    hideEntity();
+    playStartedAt = performance.now();
+    sendLog("observing");
+    return true;
+  }
+
+  // ---- エレベーター：呼ぶ（ロビーのホール）→ 乗って ▲ → 扉が閉まり、表示は上がっていく → 着いた先は地下の別のエリア ----
+  let elevCalled = false;
+  let ride = null;            // { t0, steps, next, cabKey, loaded, swapped, openAt }
+  function callElevator(it) {
+    if (elevCalled) return;
+    elevCalled = true;
+    world.pressElevator();
+    playMotor(2.2);
+    const cabKey = Array.isArray(it.cab) ? `${it.cab[0]},${it.cab[1]}` : "0,-17";
+    setTimeout(() => { world.setElevatorDoor(cabKey, true); playDing(); elevCalled = false; }, 2200);
+  }
+  function startRide(cabKey) {
+    if (ride) return;
+    const cab = cellMap.get(cabKey);
+    const lz = camZ - (cab?.gz ?? 0) * CS;
+    if (!cab || cellAt() !== cab) { flashPrompt("……かごの中に入らないと動かない"); return; }
+    if (lz > CS - 75) { flashPrompt("……扉から少し離れる"); return; }
+    world.pressElevator();
+    world.setElevatorDoor(cabKey, false);
+    playDing();
+    const steps = 3 + Math.floor(Math.random() * 4);
+    ride = { t0: performance.now(), steps, next: pickArea(), cabKey, cells: null, swapped: false, openAt: 0, startNum: indicatorNum };
+    phase = "ride";
+    hideEntity();
+    setTimeout(() => playMotor(steps * 0.95 + 1.2), 1300);
+    obs.rides++;
+  }
+  function rideShake() {
+    if (!ride || ride.swapped && performance.now() > ride.openAt) return 0;
+    const t = (performance.now() - ride.t0) / 1000;
+    return t > 1.3 ? Math.sin(t * 37) * 0.4 + Math.sin(t * 11) * 0.3 : 0;
+  }
+  function updateRide(now) {
+    if (!ride) return;
+    const t = (now - ride.t0) / 1000;
+    // 表示は 1 階ずつ上がっていく（矢印は ▲）
+    if (t > 1.3 && !ride.swapped) {
+      const k = Math.min(ride.steps, Math.floor((t - 1.3) / 0.95) + 1);
+      world.setElevatorFloor(`${ride.startNum + k}F`, true);
     }
-
-    // 捕獲判定（無敵時間中はここまで来ない）
-    if (dist < 85) {
-      triggerCaught();
+    // 走行中に行き先のセルを読んでおき、扉が閉まっている間にエリアを入れ替える（かごの中は同じ見た目）
+    if (!ride.loading && t > 1.4) {
+      ride.loading = true;
+      fetchChunk(ride.next, 0, 0).then((cells) => { if (ride) ride.cells = cells || []; }).catch(() => { if (ride) ride.cells = []; });
+    }
+    if (!ride.swapped && ride.cells && t > 1.3 + ride.steps * 0.95 + 0.6) {
+      if (!ride.cells.length) { ride.cells = null; ride.loading = false; return; }   // 読めなければ待ち直す
+      const cab = cellMap.get(ride.cabKey);
+      const ox = camX - cab.gx * CS, oz = camZ - cab.gz * CS;
+      indicatorNum = ride.startNum + ride.steps;
+      basement += ride.steps;
+      areaGen++;
+      world.resetWorld();
+      cellMap.clear(); fetchedArea.clear(); mountedCells.clear(); lastChunkKey = "";
+      area = ride.next;
+      obs.areas.add(area);
+      registerCells(ride.cells);
+      markFetched(0, 0, VIEW_RADIUS);
+      world.setPower(true, 0);
+      camX = 0 * CS + ox; camZ = -1 * CS + oz;        // 新しいエリアのかご (0,-1) の同じ位置へ
+      updateVisibleChunks(0, -1);
+      world.setBiome(cellMap.get("0,0"));
+      world.setPlateText(`B${Math.max(1, basement)}F`, `地下 ${Math.max(1, basement)} 階`);
+      world.setElevatorFloor(`${indicatorNum}F`, true);
+      ride.swapped = true;
+      ride.openAt = now + 700;
+      playStartedAt = now;
+      sendLog("observing");
+    }
+    if (ride.swapped && now > ride.openAt) {
+      world.setElevatorDoor("0,-1", true);
+      world.setElevatorFloor(`${indicatorNum}F`);
+      playDing();
+      ride = null;
+      phase = "play";
     }
   }
 
-  function triggerCaught() {
-    stats.caughtCount++;
+  // ---- 暗転 → 目覚め（床の穴に落ちる・融合体に捕まる） ----
+  let trans = null;           // { kind, t0, next }
+  function startTransition(kind) {
+    if (trans || phase !== "play") return;
+    phase = kind === "fall" ? "fall" : "caught";
+    keys.clear();
+    if (kind === "fall") { obs.falls++; playFall(); } else { obs.contacts++; playCaught(); }
+    trans = { kind, t0: performance.now(), next: pickArea(), loaded: false, failed: false };
+    hideEntity();
+    if (blackout) {
+      blackout.textContent = kind === "caught" && dogMode ? "巨大な犬に押し倒されて、顔じゅうを舐められた……" : "";
+      blackout.classList.toggle("slow", kind === "caught");
+      blackout.classList.add("on");
+    }
+    basement += 1 + Math.floor(Math.random() * 3);
+    setTimeout(async () => {
+      const ok = await loadArea(trans.next);
+      if (!ok) { trans.failed = true; return; }
+      camX = 0.5 * CS; camZ = 0.55 * CS; camYaw = 180; camPitch = 0;
+      trans.loaded = true;
+    }, kind === "fall" ? 900 : 1400);
+  }
+  function updateTransition(now) {
+    if (!trans) return;
+    const t = (now - trans.t0) / 1000;
+    if (phase === "fall") {
+      // 床を抜けて落ちる：目の高さが一気に下がる
+      eyeDrop = Math.min(3.2, t * t * 7);
+      camPitch = Math.max(-50, camPitch - 60 * (1 / 60));
+    } else if (phase === "caught") {
+      camPitch += (8 - camPitch) * 0.05;
+    }
+    if (trans.failed) {
+      // 読み込みに失敗したら、同じ場所でそのまま目を覚ます
+      trans.loaded = true;
+      trans.failed = false;
+      eyeDrop = 0;
+    }
+    if (trans.loaded && phase !== "wake") {
+      phase = "wake";
+      trans.wakeAt = now + 900;
+      eyeDrop = 0;
+      if (eyelids) eyelids.classList.add("shut");
+    }
+    if (phase === "wake") {
+      if (now < trans.wakeAt) return;
+      if (blackout?.classList.contains("on")) { blackout.classList.remove("on"); eyelids?.classList.remove("shut"); eyelids?.classList.add("opening"); }
+      // 床に倒れた姿勢（目の高さ 0.3m・天井を見上げる）から起き上がる
+      const k = Math.min(1, (now - trans.wakeAt) / 2600);
+      const e = 1 - Math.pow(1 - k, 3);
+      const lie = 1.3 * (1 - e);
+      world.setCamera(camX, camZ, camYaw, 70 * (1 - e), 0, 0, lie);
+      viewport.style.filter = k < 1 ? `blur(${(1 - e) * 5}px)` : "";
+      if (k >= 1) {
+        eyelids?.classList.remove("opening");
+        phase = "play";
+        trans = null;
+        camPitch = 0;
+        playStartedAt = now;
+        applyCamera();
+      }
+    }
+  }
+  // まばたき（階段で戻されるとき）
+  function blink(ms) {
+    if (!eyelids) return;
+    eyelids.classList.add("shut");
+    setTimeout(() => eyelids.classList.remove("shut"), ms);
+  }
+
+  // ---- 導入ムービー ----
+  // 経路（px）：倉庫の奥 → 鉄扉の前 → くぐる → 背後で閉まる → 暗闇で振り返ってスイッチへ → 押す → 振り返る → 点灯
+  const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const MOVIE = [
+    // [開始 ms, 終了 ms, 始点 {x,z,yaw,pitch}, 終点, 歩くか]
+    [0, 900, { x: 170, z: 884, yaw: 0, pitch: -2 }, { x: 170, z: 884, yaw: 0, pitch: 0 }, false],
+    [900, 4900, { x: 170, z: 884, yaw: 0, pitch: 0 }, { x: 170, z: 78, yaw: 0, pitch: 1 }, true],
+    [4900, 5900, { x: 170, z: 78, yaw: 0, pitch: 1 }, { x: 170, z: 72, yaw: 0, pitch: 0 }, false],
+    [5900, 7100, { x: 170, z: 72, yaw: 0, pitch: 0 }, { x: 175, z: -150, yaw: 4, pitch: 0 }, true],
+    [7100, 8500, { x: 175, z: -150, yaw: 4, pitch: 0 }, { x: 222, z: -92, yaw: 158, pitch: -12 }, true],
+    [8500, 9100, { x: 222, z: -92, yaw: 158, pitch: -12 }, { x: 228, z: -80, yaw: 160, pitch: -17 }, false],
+    [9100, 10300, { x: 228, z: -80, yaw: 160, pitch: -17 }, { x: 200, z: -120, yaw: 2, pitch: 0 }, true],
+  ];
+  const MOVIE_END = 10300;
+  let movie = null;           // { t0, flags }
+  const introStage = document.getElementById("opening-stage");
+  function introIdle(now) {
+    // クリック待ち：真っ暗な倉庫で、わずかに揺れながら立っている
+    const t = now / 1000;
+    world.setCamera(170, 884, Math.sin(t * 0.3) * 2, -2 + Math.sin(t * 0.5) * 0.6, 0, 0, 0);
+    world.setExposure(0.55 * (Math.random() < 0.01 ? 0.6 : 1));
+  }
+  function startMovie() {
+    if (movie || phase !== "intro") return;
+    movie = { t0: performance.now(), flags: {} };
+    introStage?.classList.add("playing");
+    startAudio();
+    lockPointer();
+  }
+  function updateMovie(now) {
+    if (!movie) { introIdle(now); return; }
+    const t = now - movie.t0, F = movie.flags;
+    const seg = MOVIE.find(([a, b]) => t >= a && t < b) || MOVIE[MOVIE.length - 1];
+    const [a, b, p0, p1, walk] = seg;
+    const k = ease(Math.min(1, (t - a) / (b - a)));
+    const bob = walk && settings.bob ? Math.sin((t / 1000) * 9) * 3 : 0;
+    camX = lerp(p0.x, p1.x, k); camZ = lerp(p0.z, p1.z, k);
+    camYaw = lerp(p0.yaw, p1.yaw, k); camPitch = lerp(p0.pitch, p1.pitch, k);
+    world.setCamera(camX, camZ, camYaw, camPitch, bob, 0, 0);
+    world.setExposure(Math.min(1, 0.4 + t / 2000 * 0.35));
+    if (walk && Math.floor(t / 520) !== F.lastStep) { F.lastStep = Math.floor(t / 520); playStep(0.35); }
+    // 出来事
+    if (t > 4900 && !F.open) { F.open = true; world.toggleDoor("0,0"); playDoor(true, true); }
+    if (t > 7100 && !F.close) { F.close = true; world.toggleDoor("0,0"); playThud(); sealState = 1; }
+    if (t > 7600 && !F.seal) { F.seal = true; sealNow(); }
+    if (t > 8900 && !F.press) { F.press = true; world.setLightSwitch(true); remount("0,-1"); playClick(); }
+    if (t >= MOVIE_END && !F.on) {
+      F.on = true;
+      world.setPower(true, now);
+      playRelay();
+      handControl(now);
+    }
+    if (caption && t > 3600) caption.classList.add("gone");
+    // 鉄扉が閉まるまでに、天井の様子を見られないようカメラの周囲だけ読む
+    ensureChunkAround(Math.floor(camX / CS), Math.floor(camZ / CS));
+    const cell = cellAt();
+    if (cell) world.setBiome(cell);
+  }
+  function sealNow() {
+    sealState = 2;
+    for (const k of ["0,0", "0,-1"]) {
+      const c = cellMap.get(k);
+      if (c) { sealPatch(c); remount(k); }
+    }
+  }
+  function remount(k) {
+    const c = cellMap.get(k);
+    if (c && mountedCells.has(k)) world.remountCell(c);
+  }
+  function handControl(now) {
+    phase = "play";
+    movie = null;
+    playStartedAt = now;
+    introStage?.classList.add("hidden");
+    document.body.classList.remove("in-opening");
+    world.setExposure(1);
+    applyCamera();
+    sendLog("observing");
+  }
+  // 画面のどこかをクリック（またはキー）で導入ムービーが始まる（音と視点のロックにユーザー操作が要るため）
+  introStage?.addEventListener("click", startMovie);
+
+  // ---- インタラクト ----
+  function openModal() {
     modalOpen = true;
     dragging = false;
     keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
-
-    const modal = document.getElementById("caught-modal");
-    const box = document.getElementById("caught-box");
-    const img = document.getElementById("caught-img");
-    const title = document.getElementById("caught-title");
-    const desc = document.getElementById("caught-desc");
-
-    if (dogMode) {
-      box?.classList.add("dog-caught");
-      if (img) img.style.backgroundImage = "var(--dog-tex)";
-      if (title) title.textContent = "🐶 巨大犬に拘束されて顔をペロペロ舐められた！";
-      if (desc) desc.textContent = "2.8m のもふもふ犬に押し倒され、顔をびしょびしょに舐められました（規制モード）。";
-    } else {
-      box?.classList.remove("dog-caught");
-      if (img) img.style.backgroundImage = "radial-gradient(circle, #fef08a 6%, #18181b 45%, #020305 100%)";
-      if (title) title.textContent = "👁 融合体に捕まった……";
-      if (desc) desc.textContent = "縫合跡の隙間から一つの目がこちらを覗き込んでいる。なんとか振り払って逃げ出した。";
-    }
-    modal?.classList.remove("hidden");
   }
-
-  document.getElementById("btn-respawn")?.addEventListener("click", () => {
-    document.getElementById("caught-modal")?.classList.add("hidden");
-    modalOpen = false;
-    lockPointer();
-    // 無敵時間はモーダルを閉じた時点から数える
-    entity.cooldownUntil = performance.now() + CAUGHT_INVINCIBLE_MS;
-    // ランダムな方向へ 10〜12 セル離して再配置（霧の外なので見えない）
-    const angle = Math.random() * Math.PI * 2;
-    const cells = RESPAWN_MIN_CELLS + Math.random() * (RESPAWN_MAX_CELLS - RESPAWN_MIN_CELLS);
-    entity.x = camX + Math.cos(angle) * cells * CELL_SIZE;
-    entity.z = camZ + Math.sin(angle) * cells * CELL_SIZE;
-    entity.chasing = false;
-    if (dangerPulse) dangerPulse.style.opacity = "0";
-  });
-
-  // 6. インタラクト実行（アーケード筐体・自販機・図書館の本・調査報告書）
   function closeAllModals() {
     modalOpen = false;
-    ["arcade-modal", "book-modal", "can-modal", "report-modal"].forEach((id) => {
-      document.getElementById(id)?.classList.add("hidden");
-    });
+    ["arcade-modal", "can-modal"].forEach((id) => document.getElementById(id)?.classList.add("hidden"));
     const iframe = document.getElementById("arcade-iframe");
     if (iframe) iframe.src = "about:blank";
-    applyCamera(); // 売切などでプロンプトの文言が変わるので更新
-    if (!inOpening) lockPointer();
+    if (phase === "play" || phase === "ride") lockPointer();
   }
-
-  async function triggerInteract() {
-    if (!activeInteract || modalOpen || inOpening || paused) return;
-    if (activeInteract.kind === "vending" && vendingLeft(activeInteractKey) <= 0) return; // 本当に売切
-    // その場で済むもの（モーダルを開かない）：扉・鉄扉・エレベーター
+  function triggerInteract() {
+    if (!activeInteract || modalOpen || bookOpen || paused || (phase !== "play" && phase !== "ride")) return;
     const it = activeInteract, key = activeInteractKey;
-    if (it.kind === "door" || it.kind === "door_fake") {
-      playDoor(world.toggleDoor(key));
-      applyCamera();
-      return;
-    }
-    if (it.kind === "steel_door") {
-      if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); }
-      applyCamera();
-      return;
-    }
-    if (it.kind === "elevator") {
-      // 次のステップで階層移動につなぐ受け口：今はボタンが灯って稼働音がするだけ
-      world.pressElevator();
-      playMotor();
-      flashPrompt("……ボタンが灯り、上のほうで巻き上げ機の唸りだけが響いている（準備中）");
-      window.dispatchEvent(new CustomEvent("liminal:elevator", { detail: { cell: key, floor: "1F", dir: "up" } }));
-      return;
-    }
-    modalOpen = true;
-    dragging = false;
-    keys.clear();
-    if (document.pointerLockElement) document.exitPointerLock();
-
-    if (activeInteract.kind === "arcade") {
-      stats.arcadesPlayed++;
-      const t = activeInteract.term;
+    if (it.kind === "elevator_in") { if (phase === "play") startRide(key); return; }
+    if (phase === "ride") return;
+    if (it.kind === "vending" && vendingLeft(key) <= 0) return;
+    if (it.kind === "door" || it.kind === "door_fake") { playDoor(world.toggleDoor(key)); return; }
+    if (it.kind === "steel_door") { if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); } return; }
+    if (it.kind === "elevator") { callElevator(it); return; }
+    if (it.kind === "book") { openBook("aozora"); return; }
+    if (it.kind === "logbook") { openBook("logs"); return; }
+    if (it.kind === "ownlog") { openBook("own"); return; }
+    if (it.kind === "arcade") {
+      openModal();
+      const t = it.term;
       document.getElementById("arcade-title").textContent = `${t.name} — ${t.desc}`;
       document.getElementById("arcade-ext").href = t.url;
       document.getElementById("arcade-iframe").src = t.url;
       document.getElementById("arcade-modal").classList.remove("hidden");
-    } else if (activeInteract.kind === "book") {
-      stats.booksRead++;
-      const cell = getCurrentCell();
-      const depth = cell ? cell.depth : 0;
-      document.getElementById("book-modal").classList.remove("hidden");
-      document.getElementById("book-body").textContent = "ページを開いています...";
-      try {
-        const res = await fetch(`api_book.php?depth=${depth}&t=${Date.now()}`);
-        const data = await res.json();
-        document.getElementById("book-title").textContent = data.title || "無題の書物";
-        document.getElementById("book-meta").textContent = `SOURCE: ${data.source} / DEPTH: ${data.depth}m`;
-        document.getElementById("book-body").textContent = data.body || "";
-      } catch (e) {
-        document.getElementById("book-body").textContent = "インクが滲んで読めない……";
-      }
-    } else if (activeInteract.kind === "vending") {
-      // 全部売切の自販機から、なぜか冷たい無地の白い缶が落ちてくる
-      vendingDispensed.set(activeInteractKey, (vendingDispensed.get(activeInteractKey) || 0) + 1);
+    } else if (it.kind === "vending") {
+      openModal();
+      vendingDispensed.set(key, (vendingDispensed.get(key) || 0) + 1);
       document.getElementById("can-modal").classList.remove("hidden");
-    } else if (activeInteract.kind === "report") {
-      openReportModal();
     }
   }
+  document.getElementById("btn-drink-can")?.addEventListener("click", () => { stamina = 100; exhausted = false; closeAllModals(); });
+  ["arcade-close", "btn-close-can"].forEach((id) => document.getElementById(id)?.addEventListener("click", closeAllModals));
 
-  document.getElementById("btn-drink-can")?.addEventListener("click", () => {
-    stats.cansDrunk++;
-    stamina = 100;
-    exhausted = false;
-    closeAllModals();
-  });
-  ["arcade-close", "book-close", "btn-close-can", "report-close"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("click", closeAllModals);
-  });
-
-  // 調査報告書＆前の探索者の痕跡
-  async function openReportModal() {
-    modalOpen = true;
-    dragging = false;
+  // ---- 本（生成り紙の見開き。[E] / ESC で閉じる） ----
+  const bookModal = document.getElementById("book-modal");
+  const bookTitle = document.getElementById("book-title");
+  const bookAuthor = document.getElementById("book-author");
+  const bookBody = document.getElementById("book-body");
+  const bookSource = document.getElementById("book-source");
+  const bookStamp = document.getElementById("book-stamp");
+  let logCursor = 0;
+  const STATUS_JA = { observing: "観測中", lost: "通信途絶" };
+  // 取得に失敗した本は文字化けで出す（UTF-8 を Shift_JIS として読んだような崩れ方）
+  const MOJI = "縺繧譁蟄怜喧縺代€繝ｻ螟ｱ謨励ヱ繧ｹ蜿門ｾ礼ｵ先棡繧ｨ繝ｩ繝ｼ譛ｪ遏･縺ｮ譛ｬ譁�ｒ隱ｭ縺ｿ霎ｼ繧√∪縺帙ｓ縲ゅ�ｽ";
+  const mojibake = (n) => Array.from({ length: n }, (_, i) => (i % 23 === 22 ? "\n" : MOJI[(Math.random() * MOJI.length) | 0])).join("");
+  const showMojibake = () => showBook({ title: mojibake(7), author: mojibake(4), body: mojibake(260), source: "",
+    stamp: "判読不能", stampKind: "lost" });
+  function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m} 分 ${String(s).padStart(2, "0")} 秒`; }
+  function logText(e, own) {
+    const areas = (e.areas || []).map((a) => AREA_NAME[a] || a).join("、");
+    return [
+      `観測開始　${e.started || "—"}`,
+      `滞在時間　${fmtTime(e.t || 0)}`,
+      `移動距離　${Math.round(e.dist || 0)} メートル`,
+      `疾走回数　${e.sprints || 0} 回`,
+      `異常区画での立ち止まり　${e.stops || 0} 回`,
+      `融合体との接触　${e.contacts || 0} 回`,
+      `落下　${e.falls || 0} 回　昇降機　${e.rides || 0} 回`,
+      `経由した階層　${areas || "—"}`,
+      `最終観測地点　${AREA_NAME[e.area] || "—"}`,
+      own ? "（この記録は現在も書き足されている）" : `最終更新　${e.updated || "—"}`,
+    ].join("\n");
+  }
+  function showBook({ title, author, body, source, stamp, stampKind = "" }) {
+    bookTitle.textContent = title;
+    bookAuthor.textContent = author;
+    bookBody.textContent = body;
+    bookSource.textContent = source;
+    bookStamp.textContent = stamp;
+    bookStamp.dataset.kind = stampKind;
+  }
+  async function openBook(kind) {
+    bookOpen = true;
     keys.clear();
-    if (document.pointerLockElement) document.exitPointerLock();
-
-    const statsEl = document.getElementById("report-stats");
-    if (statsEl) {
-      statsEl.innerHTML = `
-        <div class="stat-box">最大到達 DEPTH: <strong>${stats.maxDepth}m</strong></div>
-        <div class="stat-box">発見した空間数: <strong>${stats.biomes.size} 箇所</strong></div>
-        <div class="stat-box">読んだ本 / 飲んだ缶: <strong>${stats.booksRead} 冊 / ${stats.cansDrunk} 本</strong></div>
-        <div class="stat-box">遊んだ筐体 / 捕獲回数: <strong>${stats.arcadesPlayed} 回 / ${stats.caughtCount} 回</strong></div>
-        <div class="stat-box report-hint">ヒント：本・缶・筐体・新しい空間がすべて記録になる。深く潜った部屋の中央には、緑に光る脱出ゲートがあるらしい。</div>`;
+    bookModal.classList.remove("hidden");
+    playPage();
+    showBook({ title: "……", author: "", body: "頁をめくっている。", source: "", stamp: "" });
+    if (kind === "own") {
+      const e = { ...ownEntry(), started: startedAt };
+      showBook({ title: "観測記録", author: `被験者 #${obsId.slice(0, 4)}（あなた）`, body: logText(e, true), source: "テスター自動観測記録", stamp: "観測中", stampKind: "observing" });
+      return;
     }
-    setPaused(false);
-    document.getElementById("report-modal")?.classList.remove("hidden");
-    await loadTracesList();
-  }
-
-  async function loadTracesList() {
-    const ul = document.getElementById("traces-list");
-    if (!ul) return;
-    try {
-      const res = await fetch("api_traces.php");
-      const data = await res.json();
-      ul.innerHTML = "";
-      for (const tr of data.traces || []) {
-        const li = document.createElement("li");
-        const icon = tr.mode === "dog" ? "🐶" : "👁";
-        li.textContent = `${icon} [${tr.at}] ${tr.name} (DEPTH ${tr.depth}m): 「${tr.note}」`;
-        ul.appendChild(li);
+    if (kind === "logs") {
+      try {
+        const d = await (await fetch(`api_log.php?list=1&self=${obsId}`)).json();
+        const list = d.logs || [];
+        if (!bookOpen) return;
+        if (!list.length) throw new Error("empty");
+        const e = list[logCursor++ % list.length];
+        showBook({ title: `観測記録　第 ${e.no} 号`, author: `被験者 #${e.tag}`, body: logText(e, false), source: "テスター自動観測記録",
+          stamp: STATUS_JA[e.status] || "通信途絶", stampKind: e.status });
+      } catch (err) {
+        if (bookOpen) showMojibake();
       }
-    } catch (e) {
-      ul.innerHTML = "<li>痕跡を読み込めませんでした。</li>";
+      return;
+    }
+    try {
+      const d = await (await fetch(`api_book.php?t=${Date.now()}`)).json();
+      if (!bookOpen) return;
+      if (d?.kind !== "aozora") { showMojibake(); return; }
+      showBook({ title: d.title || "無題", author: d.author || "", body: d.body || "", source: "青空文庫より（パブリックドメイン）",
+        stamp: "青空文庫", stampKind: "aozora" });
+    } catch (err) {
+      if (bookOpen) showMojibake();
     }
   }
+  function closeBook() {
+    if (!bookOpen) return;
+    bookOpen = false;
+    bookModal.classList.add("hidden");
+    playPage();
+    lockPointer();
+  }
+  document.getElementById("book-close")?.addEventListener("click", closeBook);
 
-  document.getElementById("trace-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = document.getElementById("trace-name")?.value || "";
-    const note = document.getElementById("trace-note")?.value || "";
-    const gx = Math.floor(camX / CELL_SIZE);
-    const gz = Math.floor(camZ / CELL_SIZE);
-    await fetch("api_traces.php", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, note, depth: stats.maxDepth, gx, gz, mode: dogMode ? "dog" : "normal" }),
-    });
-    document.getElementById("trace-note").value = "";
-    await loadTracesList();
+  // ---- 観測記録の送信 ----
+  const startedAt = new Date().toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  function ownEntry() {
+    return { t: Math.round(obs.t), dist: Math.round(obs.dist), sprints: obs.sprints, stops: obs.stops, contacts: obs.contacts,
+      falls: obs.falls, rides: obs.rides, area, areas: [...obs.areas], status: obs.status };
+  }
+  function sendLog(status, beacon = false) {
+    obs.status = status;
+    const body = JSON.stringify({ id: obsId, ...ownEntry(), status });
+    try {
+      if (beacon && navigator.sendBeacon) navigator.sendBeacon("api_log.php", new Blob([body], { type: "text/plain" }));
+      else fetch("api_log.php", { method: "POST", headers: { "Content-Type": "text/plain" }, body, keepalive: true }).catch(() => {});
+    } catch (e) {}
+  }
+  setInterval(() => { if (phase !== "intro" && phase !== "ended" && !document.hidden) sendLog("observing"); }, 20000);
+  // タブを閉じた・隠した：通信途絶として送る（戻ってきたら次の定期送信で「観測中」に戻る）
+  window.addEventListener("pagehide", () => { if (phase !== "intro") sendLog("lost", true); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && phase !== "intro") sendLog("lost", true);
+    else if (!document.hidden && phase !== "intro" && phase !== "ended") sendLog("observing");
   });
 
-  // 7. 一時停止メニュー（ESC / マウスのロック解除で開く）・設定・懐中電灯・規制モード
+  // ---- 終わり：ESC メニューの「探索を終える」だけ（エリア間の探索は終わりなく続く） ----
+  function endRun() {
+    if (phase === "ended") return;
+    phase = "ended";
+    setPaused(false);
+    keys.clear();
+    hideEntity();
+    sendLog("lost");
+    if (document.pointerLockElement) document.exitPointerLock();
+    document.getElementById("ending-title").textContent = "観測を終了した";
+    document.getElementById("ending-lead").textContent = "ここで記録は途切れる。機関の記録には「通信途絶」と残る。";
+    document.getElementById("ending-log").textContent = logText({ ...ownEntry(), started: startedAt }, false).replace(/最終更新.*$/, "");
+    const st = document.getElementById("ending-stamp");
+    st.textContent = "通信途絶";
+    st.dataset.kind = "lost";
+    document.getElementById("ending")?.classList.remove("hidden");
+  }
+  document.getElementById("btn-again")?.addEventListener("click", () => location.reload());
+
+  // ---- 一時停止メニュー・設定 ----
   const pauseMenu = document.getElementById("pause-menu");
   const pauseMain = document.getElementById("pause-main");
   const pauseSettings = document.getElementById("pause-settings");
@@ -675,7 +795,7 @@ import { createWorld } from "./three_world.js";
     pauseSettings?.classList.toggle("hidden", which !== "settings");
   }
   function setPaused(p) {
-    if (p && (inOpening || modalOpen)) return;
+    if (p && (phase === "intro" || phase === "ended" || modalOpen || bookOpen)) return;
     paused = p;
     pausedAt = performance.now();
     pauseMenu?.classList.toggle("hidden", !p);
@@ -686,33 +806,28 @@ import { createWorld } from "./three_world.js";
       showPausePane("main");
       if (document.pointerLockElement) document.exitPointerLock();
     }
-    applyCamera();
   }
   function lockPointer() {
     if (document.pointerLockElement === viewport || !viewport.requestPointerLock) return;
     try { Promise.resolve(viewport.requestPointerLock()).catch(() => {}); } catch (e) {}
   }
-  function resume() {
-    setPaused(false);
-    lockPointer();
-  }
+  function resume() { setPaused(false); lockPointer(); }
   document.addEventListener("pointerlockchange", () => {
     if (document.pointerLockElement === viewport) return;
-    if (!inOpening && !modalOpen && !paused) setPaused(true);
+    if ((phase === "play" || phase === "ride") && !modalOpen && !bookOpen && !paused) setPaused(true);
   });
   document.getElementById("btn-resume")?.addEventListener("click", resume);
   document.getElementById("btn-settings")?.addEventListener("click", () => showPausePane("settings"));
   document.getElementById("btn-settings-back")?.addEventListener("click", () => showPausePane("main"));
-  document.getElementById("btn-quit")?.addEventListener("click", openReportModal);
+  document.getElementById("btn-quit")?.addEventListener("click", endRun);
 
-  // 設定の各項目
   const bindRange = (id, labelId, get, set, fmt) => {
     const el = document.getElementById(id), lb = document.getElementById(labelId);
     if (!el) return;
     el.value = String(get());
     const show = () => { if (lb) lb.textContent = fmt(get()); };
     el.addEventListener("input", () => { set(Number(el.value)); saveSettings(); show(); });
-    el.addEventListener("change", () => el.blur()); // WASD がスライダーに取られないように
+    el.addEventListener("change", () => el.blur());
     show();
   };
   bindRange("set-sens", "set-sens-v", () => settings.sens, (v) => { settings.sens = v || SENS_DEFAULT; }, (v) => (v / SENS_DEFAULT).toFixed(1) + "x");
@@ -725,10 +840,10 @@ import { createWorld } from "./three_world.js";
     setBob.checked = !!settings.bob;
     setBob.addEventListener("change", () => { settings.bob = setBob.checked; saveSettings(); });
   }
-  const setQuality = document.getElementById("set-quality");
-  if (setQuality) {
-    setQuality.value = settings.quality;
-    setQuality.addEventListener("change", () => { settings.quality = setQuality.value; saveSettings(); world.setQuality(settings.quality); });
+  const setQualityEl = document.getElementById("set-quality");
+  if (setQualityEl) {
+    setQualityEl.value = settings.quality;
+    setQualityEl.addEventListener("change", () => { settings.quality = setQualityEl.value; saveSettings(); world.setQuality(settings.quality); });
   }
   const setDog = document.getElementById("set-dog");
   setDog?.addEventListener("change", () => {
@@ -737,13 +852,7 @@ import { createWorld } from "./three_world.js";
     world.setDogMode(dogMode);
   });
 
-  function toggleFlashlight() {
-    flashlightOn = !flashlightOn;
-    document.body.classList.toggle("light-off", !flashlightOn);
-    world.setFlashlight(flashlightOn);
-  }
-
-  // Web Audio：蛍光灯の唸り（60Hz + 120Hz）・鉄扉の閉まる音・扉の軋み・エレベーターの稼働音
+  // ---- 音（Web Audio）：蛍光灯の唸り・足音・扉・鉄扉・スイッチ・リレー・エレベーター・落下・捕獲・頁 ----
   let audioCtx = null, master = null, humGain = null, humLevel = -1;
   function startAudio() {
     if (audioCtx) { audioCtx.resume(); return; }
@@ -769,9 +878,8 @@ import { createWorld } from "./three_world.js";
       og.connect(lp);
       o.start();
     }
-    setHum(0.5);
+    setHum(phase === "intro" ? 0.03 : 0.35);
   }
-  // level：0（無音）〜1。無音の部屋では一瞬で消え、出ると戻ってくる
   function setHum(level) {
     if (!humGain || level === humLevel) return;
     humLevel = level;
@@ -793,28 +901,34 @@ import { createWorld } from "./three_world.js";
     g.gain.exponentialRampToValueAtTime(peak, t + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t + attack + release);
   }
-  function playThud() {
-    if (!audioCtx) return;
-    const t = audioCtx.currentTime;
-    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.frequency.setValueAtTime(72, t);
-    o.frequency.exponentialRampToValueAtTime(30, t + 0.7);
-    env(g, t, 0.9, 0.008, 1.3);
-    o.connect(g); g.connect(master); o.start(t); o.stop(t + 1.4);
-    const n = noise(), f = audioCtx.createBiquadFilter(), ng = audioCtx.createGain();
-    f.type = "lowpass"; f.frequency.value = 260;
-    env(ng, t, 0.6, 0.005, 0.5);
-    n.connect(f); f.connect(ng); ng.connect(master); n.start(t); n.stop(t + 0.6);
-  }
-  function playDoor(open, heavy = false) {
+  function burst(freq, q, peak, attack, release, type = "bandpass") {
     if (!audioCtx) return;
     const t = audioCtx.currentTime;
     const n = noise(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
-    f.type = "bandpass"; f.frequency.value = heavy ? 380 : open ? 900 : 650; f.Q.value = 6;
-    env(g, t, heavy ? 0.5 : 0.22, 0.05, heavy ? 0.9 : 0.35);
-    n.connect(f); f.connect(g); g.connect(master); n.start(t); n.stop(t + 1.2);
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    env(g, t, peak, attack, release);
+    n.connect(f); f.connect(g); g.connect(master); n.start(t); n.stop(t + attack + release + 0.1);
   }
-  function playMotor() {
+  function tone(f0, f1, peak, attack, release, type = "sine") {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(f1, t + attack + release);
+    env(g, t, peak, attack, release);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + attack + release + 0.1);
+  }
+  const playThud = () => { tone(72, 30, 0.9, 0.008, 1.3); burst(260, 0.7, 0.6, 0.005, 0.5, "lowpass"); };
+  const playDoor = (open, heavy = false) => burst(heavy ? 380 : open ? 900 : 650, 6, heavy ? 0.5 : 0.22, 0.05, heavy ? 0.9 : 0.35);
+  const playStep = (v = 0.3) => burst(180 + Math.random() * 60, 1.2, 0.08 * v * 3, 0.004, 0.09, "lowpass");
+  const playClick = () => { burst(2400, 4, 0.25, 0.002, 0.04); tone(900, 700, 0.08, 0.002, 0.05, "square"); };
+  const playRelay = () => { for (let i = 0; i < 5; i++) setTimeout(() => { burst(500 + Math.random() * 300, 3, 0.18, 0.003, 0.08); }, i * 90 + Math.random() * 60); };
+  const playDing = () => { tone(1320, 1310, 0.12, 0.005, 1.2); setTimeout(() => tone(1050, 1045, 0.1, 0.005, 1.3), 260); };
+  const playPage = () => burst(3000, 0.8, 0.08, 0.02, 0.18, "highpass");
+  const playFall = () => { burst(400, 0.6, 0.5, 0.05, 1.0, "lowpass"); tone(220, 40, 0.3, 0.05, 1.0, "sawtooth"); };
+  const playCaught = () => { tone(55, 32, 0.9, 0.02, 1.6, "sawtooth"); burst(180, 0.8, 0.7, 0.01, 1.2, "lowpass"); };
+  function playMotor(sec = 4.5) {
     if (!audioCtx) return;
     const t = audioCtx.currentTime;
     const o = audioCtx.createOscillator(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
@@ -824,156 +938,135 @@ import { createWorld } from "./three_world.js";
     f.type = "lowpass"; f.frequency.value = 220;
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(0.22, t + 1.0);
-    g.gain.setValueAtTime(0.22, t + 3.0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 4.5);
-    o.connect(f); f.connect(g); g.connect(master); o.start(t); o.stop(t + 4.6);
+    g.gain.setValueAtTime(0.22, t + Math.max(1.1, sec - 1.5));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + sec);
+    o.connect(f); f.connect(g); g.connect(master); o.start(t); o.stop(t + sec + 0.1);
   }
 
-  // 鉄扉：Level 0 側へ踏み込むと背後で閉まり、見ていないうちに（または離れたら）ただの壁になる。戻る道はない
-  const STEEL_KEY = "0,0";
-  function sealPatch(c) {
-    if (sealState < 2 || !c) return c;
-    if (c.gx === 0 && c.gz === 0) {
-      c.walls.N = true;
-      if (c.edges) delete c.edges.N;
-      if (c.steps) delete c.steps.N;
-      c.interact = null;
-    }
-    if (c.gx === 0 && c.gz === -1) c.walls.S = true;
-    return c;
-  }
-  function updateSeal(now) {
-    if (sealState === 0) {
-      if (camZ < -110 && world.isDoorOpen(STEEL_KEY)) {
-        world.toggleDoor(STEEL_KEY);
-        sealState = 1;
-        sealClosedAt = now;
-        playThud();
-        playStartedAt = now; // 敵の出現までの時間は Level 0 に入ってから数える
-      }
-    } else if (sealState === 1 && now - sealClosedAt > 900) {
-      const yr = (camYaw * Math.PI) / 180;
-      const tx = CELL_SIZE * 0.5 - camX, tz = -camZ, d = Math.hypot(tx, tz);
-      const facing = (Math.sin(yr) * tx - Math.cos(yr) * tz) / Math.max(1, d);
-      if (facing < 0.26 || d > CELL_SIZE * 2.5 || now - sealClosedAt > 20000) {
-        sealState = 2;
-        for (const k of ["0,0", "0,-1"]) {
-          const c = cellMap.get(k);
-          if (!c) continue;
-          sealPatch(c);
-          if (mountedCells.has(k)) world.remountCell(c);
-        }
-      }
-    }
-  }
-
-  // 8. 入力ハンドリング（マウス・キーボード・右クリック VHS ズーム）
-  viewport.addEventListener("click", () => {
-    if (inOpening || modalOpen || paused) return;
-    lockPointer();
-  });
+  // ---- 入力 ----
+  viewport.addEventListener("click", () => { if ((phase === "play" || phase === "ride") && !modalOpen && !bookOpen && !paused) lockPointer(); });
   viewport.addEventListener("mousedown", (e) => {
-    if (inOpening || modalOpen || paused) return;
+    if ((phase !== "play" && phase !== "ride") || modalOpen || bookOpen || paused) return;
     if (e.button === 2) document.body.classList.add("is-zooming");
     else dragging = true;
   });
   viewport.addEventListener("contextmenu", (e) => e.preventDefault());
-  window.addEventListener("mouseup", (e) => {
-    if (e.button === 2) document.body.classList.remove("is-zooming");
-    dragging = false;
-  });
-  window.addEventListener("blur", () => {
-    keys.clear();
-    dragging = false;
-    document.body.classList.remove("is-zooming");
-  });
+  window.addEventListener("mouseup", (e) => { if (e.button === 2) document.body.classList.remove("is-zooming"); dragging = false; });
+  window.addEventListener("blur", () => { keys.clear(); dragging = false; document.body.classList.remove("is-zooming"); });
   window.addEventListener("mousemove", (e) => {
-    if (inOpening || modalOpen || paused) return;
+    if ((phase !== "play" && phase !== "ride") || modalOpen || bookOpen || paused) return;
     if (document.pointerLockElement === viewport || dragging) {
       camYaw += e.movementX * settings.sens;
       camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * settings.sens));
-      applyCamera();
     }
   });
-
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
+    if (phase === "intro") { if (!movie && k !== "escape") startMovie(); return; }
+    if (bookOpen) { if (k === "escape" || k === "e") closeBook(); return; }
     if (k === "escape") {
       if (modalOpen) { closeAllModals(); return; }
-      if (inOpening) return;
-      // ロック中の ESC はブラウザがロック解除に使う（pointerlockchange で一時停止）。直後に届く ESC は無視
+      if (phase === "ended") return;
       if (paused) { if (performance.now() - pausedAt > 350) resume(); return; }
       setPaused(true);
       return;
     }
-    if (inOpening || modalOpen || paused) return;
+    if (modalOpen || paused || (phase !== "play" && phase !== "ride")) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-    if (k === "f") { toggleFlashlight(); return; }
     if (k === "e") { triggerInteract(); return; }
     keys.add(k);
   });
   window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 
-  // 9. メインループ（歩行・Shift ダッシュ・スタミナ・エンティティ AI）
+  // ---- メインループ ----
   const fatigueEl = document.getElementById("fatigue");
+  const ANOMALY_PROPS = new Set(["furn_pile", "furn_merge", "chair_scaled", "ceiling_furn", "atrium_furn", "atrium_door", "door_free", "door_fake",
+    "floor_hole", "stairwell", "white_doorframe", "floating_window", "full_sign", "elevator", "house"]);
+  const isAnomalous = (c) => !!c && (c.fogTop || c.silent || ["atrium", "stair", "scale", "scale_high"].includes(c.zone)
+    || (c.props || []).some((p) => ANOMALY_PROPS.has(p)) || Object.values(c.edges || {}).some((k) => ["peek", "sunk", "half", "outlet", "crawl"].includes(k)));
   let lastFrame = performance.now();
 
   function loop(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
     lastFrame = now;
+    const canMove = (phase === "play" || phase === "ride") && !modalOpen && !bookOpen && !paused;
 
-    if (!inOpening && !modalOpen && !paused) {
+    if (phase === "intro") updateMovie(now);
+    if (canMove) {
+      obs.t += dt;
       let f = 0, s = 0;
       if (keys.has("w") || keys.has("arrowup")) f += 1;
       if (keys.has("s") || keys.has("arrowdown")) f -= 1;
       if (keys.has("a") || keys.has("arrowleft")) s -= 1;
       if (keys.has("d") || keys.has("arrowright")) s += 1;
-
       const moving = f !== 0 || s !== 0;
       const wantSprint = keys.has("shift") && moving && !exhausted;
-
-      if (wantSprint) {
-        stamina = Math.max(0, stamina - 34 * dt);
-        if (stamina <= 1) exhausted = true;
-      } else {
-        stamina = Math.min(100, stamina + 20 * dt);
-        if (stamina >= 25) exhausted = false;
-      }
+      if (wantSprint && !sprinting) obs.sprints++;
+      sprinting = wantSprint;
+      if (wantSprint) { stamina = Math.max(0, stamina - 34 * dt); if (stamina <= 1) exhausted = true; }
+      else { stamina = Math.min(100, stamina + 20 * dt); if (stamina >= 25) exhausted = false; }
       // 疲れ：画面の隅がごくわずかに暗く脈打つ（バーは出さない）
-      const fatigueTarget = exhausted ? 0.5 + 0.22 * Math.sin(now / 1000 * 2.4) : stamina < 35 ? ((35 - stamina) / 35) * 0.3 : 0;
+      const fatigueTarget = exhausted ? 0.5 + 0.22 * Math.sin((now / 1000) * 2.4) : stamina < 35 ? ((35 - stamina) / 35) * 0.3 : 0;
       fatigueLevel += (fatigueTarget - fatigueLevel) * Math.min(1, dt * 3);
       if (fatigueEl) fatigueEl.style.opacity = fatigueLevel.toFixed(3);
 
+      let moved = false;
       if (moving) {
-        const len = Math.hypot(f, s);
-        const rad = (camYaw * Math.PI) / 180;
-        const curCell = getCurrentCell();
-        const waterMul = curCell?.water ? 0.68 : 1.0; // プール水中は速度低下
-        const baseSpeed = wantSprint ? 780 : exhausted ? 330 : 500; // 息切れ中は自然に足が遅くなる
-        const dist = baseSpeed * waterMul * dt;
-
+        const len = Math.hypot(f, s), rad = (camYaw * Math.PI) / 180;
+        const cur = cellAt();
+        const waterMul = cur?.water ? 0.82 : 1.0;     // 足首までの水は少しだけ重い
+        const dist = (wantSprint ? 780 : exhausted ? 330 : 500) * waterMul * dt;
         const dx = (Math.sin(rad) * (f / len) + Math.cos(rad) * (s / len)) * dist;
         const dz = (-Math.cos(rad) * (f / len) + Math.sin(rad) * (s / len)) * dist;
-
-        let moved = false;
-        if (canStand(camX + dx, camZ)) { camX += dx; moved = true; }
-        if (canStand(camX, camZ + dz)) { camZ += dz; moved = true; }
-        if (moved) stepPhase += (wantSprint ? 16 : exhausted ? 9.5 : 12) * dt;
+        const x0 = camX, z0 = camZ;
+        if (canStand(camX + dx, camZ)) camX += dx;
+        if (canStand(camX, camZ + dz)) camZ += dz;
+        const d = Math.hypot(camX - x0, camZ - z0);
+        if (d > 0.01) {
+          moved = true;
+          obs.dist += d / 100;
+          const prev = Math.floor(stepPhase / Math.PI);
+          stepPhase += (wantSprint ? 16 : exhausted ? 9.5 : 12) * dt;
+          if (Math.floor(stepPhase / Math.PI) !== prev) playStep(cur?.water ? 0.6 : 0.3);
+        }
       }
-      // 揺れの強さ・屈む量はなめらかに追従させる
-      bobAmp += ((moving ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
+      // 異常区画での立ち止まり（2.5 秒以上止まったら 1 回）
+      if (moved) { stillFor = 0; stopCounted = false; }
+      else {
+        stillFor += dt;
+        if (stillFor > 2.5 && !stopCounted && isAnomalous(cellAt())) { obs.stops++; stopCounted = true; }
+      }
+      bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
+      updateStairs();
       applyCamera();
-
-      updateSeal(now);
+      // 床の穴：中心から 45cm 以内に踏み込むと落ちる
+      const c = cellAt();
+      if (phase === "play" && c?.props?.includes("floor_hole")
+        && Math.hypot(camX - (c.gx + 0.5) * CS, camZ - (c.gz + 0.5) * CS) < 45) startTransition("fall");
       updateEntity(dt);
     }
-
-    if (inOpening) openingCamera(now);
+    if (phase === "ride") updateRide(now);
+    if (trans) {
+      updateTransition(now);
+      if (phase === "fall" || phase === "caught") world.setCamera(camX, camZ, camYaw, camPitch, 0, 0, eyeDrop);
+    }
     world.render(now);
     requestAnimationFrame(loop);
   }
 
-  applyCamera();
+  // ?debug=1 のときだけ、検証用に状態を公開する
+  if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
+    world, cellMap, keys, entity, obs, obsId,
+    teleport(x, z, yaw = camYaw) { camX = x; camZ = z; camYaw = yaw; applyCamera(); },
+    state: () => ({ phase, area, paused, modalOpen, bookOpen, sealState, camX, camZ, camYaw, camPitch, stamina, exhausted, eyeDrop, stairRise,
+      basement, indicatorNum, ride: !!ride, interact: activeInteract?.kind || null, interactKey: activeInteractKey,
+      prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
+    interact: () => triggerInteract(), setPaused: (p) => setPaused(p), startMovie, canStand, lineOfSight,
+    skipMovie() { if (phase === "intro") { if (!movie) startMovie(); movie.t0 = performance.now() - MOVIE_END + 50; } },
+    transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
+    setStamina(v) { stamina = v; exhausted = v <= 1; },
+  };
+
   requestAnimationFrame(loop);
 })();
