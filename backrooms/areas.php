@@ -4,17 +4,18 @@ declare(strict_types=1);
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
  *
- * - library   無限図書館：2 層吹き抜けの広い閲覧ホール（2 階は本棚の回廊）と、狭い本棚の迷路が切り替わる。
+ * - library   無限図書館：天井の高い閲覧室と、狭い本棚の迷路が切り替わる。2 階建ての棟の 2 階も本棚の部屋と閲覧室。
  *             観測記録の棚、自分の記録本。階段だけの吹き抜け・スケール崩壊（極低天井 → 超高天井）の通路も混じる
- * - pool      プール → 地下貯水池：大小のプール室・アーチの廊下・柱のホール（足首までの水）。
+ * - pool      プール → 地下貯水池：大小のプール室・アーチの廊下・柱のホール（足首までの水）。2 階は更衣室と観覧席の廊下。
  *             北へ進むと、緩やかにうねった境界の手前で「タイル壁と巨大なコンクリート柱が混ざる移行帯」を挟んで、巨大な柱の並ぶ貯水池へ地続き
- * - hospital  歪な病院：長い細廊下・広すぎる待合ホール・極端に狭い病室／診察室を非対称につなぐ
+ * - hospital  歪な病院：長い細廊下・広い待合ホール・極端に狭い病室／診察室を非対称につなぐ（2 階も病棟）
  * - parking   深夜の無人駐車場（屋外）：ナトリウム街灯・白線・車止め・カラーコーン・光る「満車 FULL」
  * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
  * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
  *
  * 屋内の 3 エリア（図書館・プール・病院）は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）を
- * エリアごとのパラメータで回す。区画の中には 2 層ブロック（吹き抜け・2 階・階段）も入る。
+ * エリアごとのパラメータで回す。部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ（地下貯水池だけは柱の並ぶ大空間）。
+ * 区画の中には 2 階建ての棟（1 階の上に別の間取りの 2 階。壁で囲まれた階段室でつながる）も入る。
  * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
  */
@@ -67,11 +68,11 @@ function ar_layout(int $seed, string $area, int $rx, int $rz): array
         $memo = [];
     }
     $start = $rx === 0 && $rz === 0;
-    // 開始区画：かご (12,11)・到着の部屋 (10..14, 12..14) の周りには 2 層ブロックを置かない
+    // 開始区画：かご (12,11)・到着の部屋 (10..14, 12..14) の周りには 2 階建ての棟を置かない
     $reserved = $start ? [[9, 10, 7, 6]] : [];
     $cellOk = null;
     if ($area === 'pool') {
-        // 2 層ブロックはプール側にだけ（移行帯・貯水池にはかからない）
+        // 2 階建ての棟はプール側にだけ（移行帯・貯水池にはかからない）
         $cellOk = fn(int $lx, int $lz): bool => pool_zone($seed, $rx * REG_R + $lx - AR_OX, $rz * REG_R + $lz - AR_OZ) === 'pool';
     }
     $override = $start ? function (array &$S) use ($area): void { ar_start_override($S, $area); } : null;
@@ -258,7 +259,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $house = null;
     $up = null;
     $stairInfo = null;
-    $void = false;
+    $entry = false;
     $type = '';
     $dead = false;
     $first = false;
@@ -274,9 +275,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         $id = $L['leafOf'][$i];
         $type = $L['type'][$id];
         $edges = $L['deco'][$i] ?? [];
-        $up = reg_up_cell($L, $i, $lx, $lz);
+        $up = reg_up_cell($L, $i, $lx, $lz, $area, $gx, $gz, intdiv($h, 7));
         $stairInfo = $L['stair'][$i] ?? null;
-        $void = $type === 'void';
+        $entry = in_array($i, $L['entries'] ?? [], true);
         $dead = isset($L['dead'][$id]);
         $first = ($L['first'][$id] ?? -1) === $i;
         $lpillar = $L['pillars'][$i] ?? null;
@@ -294,11 +295,13 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     } elseif ($gx === 0 && $gz === 1) {
         $props[] = 'floor_plate';
     } elseif ($stairInfo !== null) {
-        $zone = 'stairs';       // 2 階へ上がる本物の階段（置き物なし）
+        $zone = 'stairs';       // 2 階へ上がる階段室（置き物なし）
+    } elseif ($entry) {
+        $zone = $type;          // 階段室の上り口（置き物なし）
     } else {
         switch ($area) {
             case 'library':
-                $zone = $void ? 'reading_hall' : ($type === 'reading' ? 'reading' : 'stacks');
+                $zone = $type === 'reading' ? 'reading' : 'stacks';
                 if ($type === 'stair') {
                     $zone = 'stair';
                     if (l0_leaf_center($L, $id) === $i) {
@@ -329,7 +332,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         }
                     }
                 } elseif ($anyWall) {
-                    if ($r < ($void || $type === 'reading' ? 22 : 16)) {
+                    if ($r < ($type === 'reading' ? 22 : 16)) {
                         $props[] = 'shelf_book';
                         $interact = $shelfBook;
                     } elseif ($r < 19 && !$nearSpawn) {
@@ -339,17 +342,17 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         $props[] = 'painting';
                     }
                 } else {
-                    $desk = $void || $type === 'reading' ? 20 : 6;
+                    $desk = $type === 'reading' ? 20 : 6;
                     if ($r < $desk) {
                         $props[] = 'reading_desk';
                         $interact = $book;
-                    } elseif ($r < $desk + 2 && !$nearSpawn && $up === null) {
+                    } elseif ($r < $desk + 2 && !$nearSpawn) {
                         $props[] = 'floor_hole';
                     } elseif ($r < $desk + 6) {
                         $props[] = 'chair';
                     }
                 }
-                $lightOff = $wh >= FOG_TOP_H || ($h % 5 === 0 && !$void);
+                $lightOff = $wh >= FOG_TOP_H || $h % 5 === 0;
                 break;
 
             case 'pool':
@@ -374,7 +377,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                     $lightOff = $h % 2 === 0;
                     $edges = array_filter($edges, fn($k) => $k === 'arch');
                 } else {
-                    $zone = $void ? 'pool_hall' : $type;
+                    $zone = $type;
                     if ($lpillar !== null) {
                         $props[] = 'pillar';
                         $pillar = $lpillar;
@@ -390,12 +393,12 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                 break;
 
             case 'hospital':
-                $zone = $void ? 'hall' : ($type === 'corr' ? 'corridor' : $type);
+                $zone = $type === 'corr' ? 'corridor' : $type;
                 if ($lpillar !== null) {
                     $props[] = 'pillar';
                     $pillar = $lpillar;
-                } elseif ($type === 'waiting' || $type === 'hall' || $void) {
-                    if ($first && $anyWall && !$void) {
+                } elseif ($type === 'waiting' || $type === 'hall') {
+                    if ($first && $anyWall) {
                         $props[] = 'reception';
                     } elseif (!$anyWall && $r < 26) {
                         $props[] = 'bench_long';
@@ -424,7 +427,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         $props[] = 'board';
                     } elseif ($anyWall && $r < 20) {
                         $props[] = 'bench_long';
-                    } elseif ($r < 23 && !$nearSpawn && $up === null) {
+                    } elseif ($r < 23 && !$nearSpawn) {
                         $props[] = 'floor_hole';
                     } elseif ($r < 26) {
                         $props[] = 'door_free';
@@ -486,7 +489,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
 
     $fogTop = $wh >= FOG_TOP_H;
-    $noVisual = $info['outdoor'] || $area === 'pool' || $fogTop || $void;
+    $noVisual = $info['outdoor'] || $area === 'pool' || $fogTop;
     if ($noVisual) {
         $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
     }
@@ -504,7 +507,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'isDoorway' => false,
         'zone'      => $zone,
         'fogTop'    => $fogTop,
-        // ビジュアル API の写真を置かない：屋外・プールと貯水池・天井の無い（白い霧の）区画・2 層吹き抜け
+        // ビジュアル API の写真を置かない：屋外・プールと貯水池（2 階も含む）・天井の無い（白い霧の）区画
         'noVisual'  => $noVisual,
         'inRoom'    => false,
         'level'     => 1,
@@ -521,7 +524,8 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'house'     => $house,
         'lightBad'  => $lightBad && !$cab,
         'lightOff'  => $lightOff && !$cab,
-        'up'        => $up === null ? null : $up + ['props' => reg_up_props($area, $up, intdiv($h, 7))],
+        // 2 階（棟の中だけ）：階段室は {kind: shaft}、それ以外は 2 階のセルの完全なデータ（kind: floor）
+        'up'        => $up,
         'stair'     => $stairInfo === null ? null : ['dir' => $stairInfo[0], 'part' => $stairInfo[1]],
     ];
 }

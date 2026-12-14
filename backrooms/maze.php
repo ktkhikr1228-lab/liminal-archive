@@ -52,15 +52,14 @@ function region_hash(int $seed, int $rx, int $rz, int $salt): int
 
 /**
  * ==== Level 0（ロビー）：24×24 セルの非対称マクロ建築 ====
- * 区画（24×24）ごとに BSP で大小の部屋・幅 1 マスの細廊下・広間（hall）・白フォグ吹き抜け（atrium）へ分割し、
- * 隣り合う部屋を一定確率で結合して L 字・凹字の不定形な広間にする（元の境目には途中までしかない仕切り壁）。
- * 部屋どうしの境目に壁を立てて 1〜3 か所の開口（ドア枠・半分埋まったドア・低い壁穴を含む）を空け、ときどき境目の半分を開け放す。
- * 入口 1 つだけの行き止まりの小部屋（家具や額縁だけ）と、2 層ブロック（吹き抜け＋2 階の回廊・小部屋＋階段）も入る。
- * 広間と大きな部屋には L 字の途中切れ仕切り壁と、不規則な位置の太い角柱。生成の本体は layout.php（エリア共通）。
+ * 区画（24×24）ごとに BSP で大小の部屋・幅 1 マスの細廊下・広間（hall）・白フォグ吹き抜け（atrium）へ分割する。
+ * 部屋と廊下はすべて壁で囲み、部屋どうしは 1 マス幅の出入口（ドア枠・半分埋まったドア・低い壁穴・素の通路）だけでつなぐ。
+ * 入口 1 つだけの行き止まりの小部屋（家具や額縁だけ）と、2 階建ての棟（1 階の上に別の間取りの 2 階。壁で囲まれた階段室でつながる）、
+ * エレベーター（区画に 1 基）も入る。広間と大きな部屋には不規則な位置の太い角柱。生成の本体は layout.php（エリア共通）。
  * 区画の境目は共有の関数（l0_boundary_open）で決めるので、両側の区画で食い違わない。境目には固定の接続口（5, 17）と
- * ランダムな開口がある。最後に区画内を BFS でたどり、届かないセルがあれば壁を 1 枚ずつ抜いて必ず全セルをつなぐ。
- * 天井高：標準 3.2m・低天井 2.5m・広間 3.3m・吹き抜け 13.5m（上部は白い霧）。
- * 開始区画 (0,0) には手作りの導線（地下倉庫 → 鉄扉 → 自立ドアのある部屋 → 吹き抜け → 低い壁穴 → 低天井の部屋 → エレベーター）を上書きする。
+ * 4 マスおきの位置にだけランダムな開口がある。最後に区画内を BFS でたどり、届かないセルがあれば壁を 1 枚ずつ抜いて必ず全セルをつなぐ。
+ * 天井高：標準 3.2m・低天井 2.5m・広間 3.3m・吹き抜け 13.5m（上部は白い霧）・2 階建ての棟の 1 階 3.4m 以下。
+ * 開始区画 (0,0) は、地下倉庫と鉄扉の直後の部屋（照明のスイッチ）だけを手作りで上書きする。シードはプレイごとにランダム。
  */
 const L0_R = 24;
 const L0_OX = 12;          // セル (0,0) が区画 (0,0) の lx=12 になるようにずらす
@@ -93,17 +92,18 @@ function l0_boundary_open(int $seed, bool $vertical, int $line, int $pos): bool
     if (in_array($local, L0_PORTS, true)) {
         return true;
     }
-    return coord_hash($seed, $line * 2 + ($vertical ? 1 : 0) + 7919, $pos + 3571, 404) % 100 < 28;
+    // 4 マスおきの位置だけ（開口が隣り合って広い口にならない）
+    return $local % 4 === 1 && coord_hash($seed, $line * 2 + ($vertical ? 1 : 0) + 7919, $pos + 3571, 404) % 100 < 35;
 }
 
 /**
- * 区画 (rx, rz) のレイアウト（メモ化）。生成は layout.php の reg_build（エリア共通の BSP＋部屋結合＋2 層ブロック＋BFS）。
+ * 区画 (rx, rz) のレイアウト（メモ化）。生成は layout.php の reg_build（エリア共通の BSP＋2 階建ての棟＋BFS）。
  * 添字 i = lx + lz * 24
  * - leafOf[i]：部屋の番号 / type[id]・h[id]：部屋の種類と天井高（cm）
  * - wE[i]：(lx,lz)|(lx+1,lz) の壁、wS[i]：(lx,lz)|(lx,lz+1) の壁
  * - deco[i][dir]：辺の作り（frame ドア枠 / half 縦半分が壁に埋まったドア / crawl くぐれる低い壁穴 / steel 鉄扉）。持ち主のセルだけが持つ
  * - pillars[i]・guide[i]・spots[i]（固定の置き物）・silent[id]（無音の部屋）・dead[id]（行き止まりの小部屋）
- * - up[i]・stair[i]・rail[i]・uE・uS：2 層ブロック（吹き抜け・2 階・階段）
+ * - stair[i]・entries・u（2 階の leafOf / type / wE / wS / deco）：2 階建ての棟と階段室
  */
 function l0_layout(int $seed, int $rx, int $rz): array
 {
@@ -116,23 +116,22 @@ function l0_layout(int $seed, int $rx, int $rz): array
         $memo = [];
     }
     $start = $rx === 0 && $rz === 0;
-    // 開始区画は手作りの導線（lx 9..15, lz 2..23）を避けて 2 層ブロックを置く
-    $reserved = $start ? [[9, 2, 7, 22]] : [];
+    // 開始区画は手作りの部屋（地下倉庫とスイッチのある部屋：lx 9..15, lz 15..23）を避けて 2 階建ての棟・かごを置く
+    $reserved = $start ? [[9, 15, 7, 9]] : [];
     $override = $start ? function (array &$S): void { l0_start_override($S); } : null;
     return $memo[$key] = reg_build($seed, 'lobby', $rx, $rz, $reserved, null, $override);
 }
 
-/** 開始区画：手作りの導線（地下倉庫 → 鉄扉 → 自立ドアの部屋 → 吹き抜け → 低い壁穴 → 低天井の部屋 → エレベーター）を上書き */
+/**
+ * 開始区画：地下倉庫と、鉄扉をくぐった直後の部屋（照明のスイッチ・自立する扉・自販機）だけを手作りで上書きする。
+ * それより先はプレイごとのランダムなシードで生成される
+ */
 function l0_start_override(array &$S): void
 {
     $R = L0_R;
     $rooms = [
         ['warehouse', 10, 19, 5, 5],  // 地下倉庫（セル -2..2, 0..4）
-        ['room', 9, 15, 7, 4],        // 鉄扉の先の部屋：自立ドア
-        ['atrium', 9, 10, 7, 5],      // 白フォグの吹き抜け
-        ['low', 9, 6, 7, 4],          // 低い壁穴をくぐった先の低天井の部屋
-        ['room', 9, 3, 7, 3],         // エレベーターホール
-        ['cab', 12, 2, 1, 1],         // エレベーターのかご（ホールの北の壁の向こう）
+        ['room', 9, 15, 7, 4],        // 鉄扉の先の部屋（照明のスイッチ・自立ドア）
     ];
     $base = $S['nextId'];
     $cells = [];
@@ -149,7 +148,7 @@ function l0_start_override(array &$S): void
         }
     }
     foreach ($cells as $i) {
-        unset($S['pillars'][$i], $S['guide'][$i], $S['deco'][$i], $S['cellH'][$i]);
+        unset($S['pillars'][$i], $S['guide'][$i], $S['deco'][$i], $S['cellH'][$i], $S['spots'][$i]);
         $lx = $i % $R;
         $lz = intdiv($i, $R);
         // この部屋に触れる 4 辺：部屋が違えば壁、同じなら開ける。BFS の段では動かさない
@@ -182,37 +181,25 @@ function l0_start_override(array &$S): void
     };
     $open(12, 18, 'S');                 // 鉄扉（倉庫側のセル (12,19) が北向きの鉄扉として持つ）
     $S['deco'][12 + 19 * $R]['N'] = 'steel';
-    $open(12, 14, 'S', 'frame');        // 部屋 → 吹き抜け：ドア枠
-    $open(12, 9, 'S', 'crawl');         // 吹き抜け → 低天井：くぐれる低い壁穴
-    $open(12, 5, 'S', 'frame');         // 低天井 → エレベーターホール
-    $open(12, 2, 'S', 'elev');          // かご ⇔ ホール：エレベーターの扉（かご側のセルが持つ）
-    foreach ([[8, 16], [15, 17], [8, 12], [15, 11], [8, 7], [15, 4]] as [$lx, $lz]) {
-        $open($lx, $lz, 'E');           // 両脇の一般の空間へ
-    }
-    $open(10, 2, 'S');
-    for ($lz = 4; $lz <= 18; $lz++) {
+    $open(12, 14, 'S', 'frame');        // 北の廊下・部屋へ：ドア枠
+    $open(8, 16, 'E', 'frame');         // 西へ
+    $open(15, 17, 'E');                 // 東へ
+    for ($lz = 15; $lz <= 18; $lz++) {
         $S['guide'][12 + $lz * $R] = ['axis' => 'z', 'dir' => -1, 'arrow' => (18 - $lz) % 3 === 1];
     }
     foreach ($cells as $i) {
         $S['tut'][$i] = true;
     }
     $S['spots'] = [
-        12 + 16 * $R => 'door_free',      // ① 壁なしで自立する扉（案内テープの上）
-        12 + 3 * $R => 'elevator',        // ④ エレベーター（北の壁）
-        9 + 11 * $R => 'atrium_door',     // ② 吹き抜けの壁の高いところに横向きの扉
-        15 + 13 * $R => 'atrium_furn',
-        14 + 10 * $R => 'atrium_furn',
+        12 + 16 * $R => 'door_free',      // 壁なしで自立する扉（案内テープの上）
         14 + 18 * $R => 'vending',
         10 + 17 * $R => 'arcade',
         14 + 15 * $R => 'outlet',
-        14 + 8 * $R => 'sofa',
-        10 + 6 * $R => 'chair_scaled',
-        15 + 9 * $R => 'plant',
         10 + 20 * $R => 'shelf', 10 + 21 * $R => 'shelf', 10 + 22 * $R => 'shelf', 10 + 23 * $R => 'shelf',
         14 + 20 * $R => 'shelf', 14 + 21 * $R => 'shelf', 14 + 22 * $R => 'shelf', 14 + 23 * $R => 'shelf',
         11 + 21 * $R => 'boxes', 13 + 22 * $R => 'boxes', 11 + 23 * $R => 'boxes', 13 + 20 * $R => 'pallet',
         12 + 19 * $R => 'steel_door',
-    ];
+    ] + $S['spots'];
 }
 
 /** セル (gx, gz) の区画とその中の位置：[layout, i, lx, lz] */
@@ -270,9 +257,9 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
     $guide = $L['guide'][$i] ?? null;
     $vend = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
     $tutCell = isset($L['tut'][$i]);
-    $up = reg_up_cell($L, $i, $lx, $lz);
+    $up = reg_up_cell($L, $i, $lx, $lz, 'lobby', $gx, $gz, $h2);
     $stairInfo = $L['stair'][$i] ?? null;
-    $void = $t === 'void';
+    $entry = in_array($i, $L['entries'] ?? [], true);
     $dead = isset($L['dead'][$id]);
 
     // 階段の吹き抜けは部屋の中央のセルに階段を置く
@@ -284,8 +271,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         $props[] = $spot;
     } elseif ($t === 'cab') {
         $props[] = 'cab_panel';
-    } elseif ($stairInfo !== null) {
-        // 2 階へ上がる本物の階段（2 セル分）。置き物なし
+    } elseif ($stairInfo !== null || $entry) {
+        // 2 階へ上がる階段室（2 セル分）と、その上り口のセル。置き物なし
     } elseif ($dead) {
         // 行き止まりの小部屋：奥に家具や額縁だけ
         $r = $h % 100;
@@ -365,7 +352,7 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         }
     }
     // 壁の小さな異変（置き物の壁と別の壁に）：覗くだけの高い壁穴・下半分が床に沈んだ扉・目線の高さのコンセント
-    if (!in_array($t, ['warehouse', 'atrium', 'cab', 'stair'], true) && $stairInfo === null && $spot === null && count($wallDirs) >= 1) {
+    if (!in_array($t, ['warehouse', 'atrium', 'cab', 'stair', 'shaft'], true) && $spot === null && count($wallDirs) >= 1) {
         $dir = $wallDirs[count($wallDirs) - 1];
         $r2 = $h2 % 1000;
         if ($r2 < 15) {
@@ -398,7 +385,7 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
 
     $warehouse = $t === 'warehouse';
     $fogTop = $wh >= FOG_TOP_H;
-    if ($fogTop || $warehouse || $void) {
+    if ($fogTop || $warehouse) {
         $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
     }
     return [
@@ -415,9 +402,10 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         'isDoorway' => false,
         'zone'      => $fogTop && $t !== 'atrium' ? ($t === 'stair' ? 'stair' : 'scale_high') : $t,
         'fogTop'    => $fogTop,
-        // ビジュアル API の写真を置かない：天井の無い区画・地下倉庫・2 層吹き抜け
-        'noVisual'  => $fogTop || $warehouse || $void,
-        'up'        => $up === null ? null : $up + ['props' => reg_up_props('lobby', $up, $h2)],
+        // ビジュアル API の写真を置かない：天井の無い区画・地下倉庫
+        'noVisual'  => $fogTop || $warehouse,
+        // 2 階（棟の中だけ）：階段室は {kind: shaft}、それ以外は 2 階のセルの完全なデータ（kind: floor）
+        'up'        => $up,
         'stair'     => $stairInfo === null ? null : ['dir' => $stairInfo[0], 'part' => $stairInfo[1]],
         'inRoom'    => $t === 'room' || $t === 'low',
         'level'     => 0,

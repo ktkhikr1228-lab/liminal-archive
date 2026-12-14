@@ -48,8 +48,6 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const PX = 0.01;           // app.js の px → m
 // 階段の吹き抜け（セル中心からの m）：西半分に上り階段（南端 → 北端で 2.6m 上る）、東半分に下り階段の穴（北端 → 南端で 2.6m 下る）
 export const STAIR = { ux0: -1.45, ux1: -0.15, wx0: 0.15, wx1: 1.45, run: 2.9, rise: 2.6, steps: 14 };
-// 2 階へ上がる本物の階段の幅（m）。app.js の当たり判定（STAIR_LANE_*）と揃える
-export const STAIR_LANE = 1.4;
 const WATER_Y = [0.13, 0.1];   // 2 層の水面の高さ（m）
 const EYE_H = 1.6;         // 目の高さ（CSS の floorY=160px）
 const WALL_T = 0.12;       // 壁の厚み（各セルの内側に張る）
@@ -1498,28 +1496,32 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   const mounted = new Map();   // key → { group, lights: [{pos, color, bad, k}], solids: [box], anchors: [{kind, anchor}] }
   const solidsByCell = new Map();
 
-  // ---- 2 階へ上がる階段（2 セル分。part 0 が上り口、part 1 が踊り場の手前）。段は床まで詰まった箱 ----
+  // ---- 2 階へ上がる階段室の階段（2 セル分。part 0 が上り口側、part 1 が踊り場側）。壁から壁までの幅で、段は床まで詰まった箱 ----
   function buildStair(group, c, m, cellUV) {
     const s = c.stair, FH = (c.up?.floorH || 360) * PX, n = 12;
     const cx = c.gx * CS + CS / 2, cz = c.gz * CS + CS / 2;
     const [ax, az] = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] }[s.dir];   // 上る向き
-    const run = CS / n, rise = FH / 2 / n, L = STAIR_LANE;
+    const run = CS / n, rise = FH / 2 / n, L = CS - 2 * WALL_T;
     for (let k = 0; k < n; k++) {
       const along = -CS / 2 + run * (k + 0.5);
       const top = (s.part * n + k + 1) * rise;
       const b = addBox(group, m.floor, ax ? run + 0.002 : L, top, az ? run + 0.002 : L, cx + ax * along, top / 2, cz + az * along);
       b.userData.cellUV = cellUV;
+      // 段鼻（濃い色の滑り止め）
+      addBox(group, M.darkSteel, ax ? 0.04 : L, 0.012, az ? 0.04 : L, cx + ax * (along - run / 2 + 0.02), top + 0.006, cz + az * (along - run / 2 + 0.02));
     }
-    // 手すり（両側）：段の上 0.95m を斜めに。支柱 3 本
+    // 両側の壁の手すり：段の上 0.85m を斜めに。壁から持ち出す金物 3 本
     const y0 = (s.part * FH) / 2, len = Math.hypot(CS, FH / 2), ang = Math.atan2(FH / 2, CS);
     for (const sd of [-1, 1]) {
-      const ox = az ? sd * (L / 2 + 0.03) : 0, oz = ax ? sd * (L / 2 + 0.03) : 0;
-      const rail = addBox(group, M.darkSteel, ax ? len : 0.05, 0.05, az ? len : 0.05, cx + ox, y0 + FH / 4 + 0.95, cz + oz);
+      const off = L / 2 - 0.07;
+      const ox = az ? sd * off : 0, oz = ax ? sd * off : 0;
+      const rail = addBox(group, M.darkSteel, ax ? len : 0.05, 0.05, az ? len : 0.05, cx + ox, y0 + FH / 4 + 0.85, cz + oz);
       if (ax) rail.rotation.z = ax * ang;
       else rail.rotation.x = -az * ang;
-      for (const t of [0.1, 0.5, 0.9]) {
-        const along = -CS / 2 + CS * t, yb = y0 + (FH / 2) * t;
-        addBox(group, M.darkSteel, 0.04, 0.95, 0.04, cx + ax * along + ox, yb + 0.475, cz + az * along + oz);
+      for (const t of [0.15, 0.5, 0.85]) {
+        const along = -CS / 2 + CS * t, yb = y0 + (FH / 2) * t + 0.85;
+        const bx = az ? sd * (L / 2 - 0.035) : 0, bz = ax ? sd * (L / 2 - 0.035) : 0;
+        addBox(group, M.darkSteel, az ? 0.07 : 0.03, 0.03, ax ? 0.07 : 0.03, cx + ax * along + bx, yb - 0.04, cz + az * along + bz);
       }
     }
   }
@@ -1656,7 +1658,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     // 壁（セルの内側に厚み WALL_T で張る → 隣接セルの壁と重ならない）。床際・天井際に擬似 AO の帯
     const aoW = (x, y, z) => aoWall(x, y, z, wh);
     const aoWC = aoWallCorner(c, wh);
-    // 2 層吹き抜け：向こうが 2 階の床（バルコニー）の辺は、壁・垂れ壁を 2 階の床の高さで止める（その上は手すり越しに見通せる）
+    // 階段室の 2 段目：踊り場（2 階の床）の側の辺は、壁を 2 階の床の高さで止める（その上は 2 階の踊り場へ抜ける）
     const FH = (c.up?.floorH || 360) * PX;
     const topOf = (dir) => (c.up?.cap?.[dir] ? Math.min(wh, FH) : wh);
     if (c.walls.N && c.edges?.N !== "peek") addBand(group, m.wall, CS, topOf("N"), WALL_T, cx, z0 + WALL_T / 2, aoWC);
@@ -2377,81 +2379,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       }
     }
 
-    // ---- 2 階（2 層ブロック）：床スラブ・2 階の壁・天井・手すり・家具。階段（2 セル分）----
+    // ---- 階段室の階段（2 セル分）。2 階のセル（c.up.kind === "floor"）は mountCell で別のグループとして作る ----
     if (c.stair) buildStair(group, c, m, cellUV);
-    if (c.up?.kind === "deck") {
-      const up = c.up, UH = (up.h || 300) * PX, top = FH + UH;
-      // 床スラブ（1 階の天井 3.4m の少し上から 2 階の床 3.6m まで）
-      addBox(group, m.floor, CS, FH - wh - 0.02, CS, cx, (FH + wh + 0.02) / 2, cz).userData.cellUV = cellUV;
-      const ceil = new THREE.Mesh(bandPlane, m.ceil);
-      ceil.rotation.x = Math.PI / 2;
-      ceil.scale.set(CS, CS, 1);
-      ceil.position.set(cx, top, cz);
-      ceil.userData.cellUV = cellUV;
-      group.add(ceil);
-      const W2 = up.walls || {};
-      const wall2 = (w, d, x, z) => addBox(group, m.wall, w, UH, d, x, FH + UH / 2, z);
-      if (W2.N) wall2(CS, WALL_T, cx, z0 + WALL_T / 2);
-      if (W2.S) wall2(CS, WALL_T, cx, z0 + CS - WALL_T / 2);
-      if (W2.W) wall2(WALL_T, CS, x0 + WALL_T / 2, cz);
-      if (W2.E) wall2(WALL_T, CS, x0 + CS - WALL_T / 2, cz);
-      const bt = WALL_T + BASEBOARD_T;
-      const bb2 = (w, d, x, z) => { addBox(group, m.wall, w, BASEBOARD_H, d, x, FH + BASEBOARD_H / 2, z).userData.ao = aoBaseboard; };
-      if (W2.N) bb2(CS, bt, cx, z0 + bt / 2);
-      if (W2.S) bb2(CS, bt, cx, z0 + CS - bt / 2);
-      if (W2.W) bb2(bt, CS, x0 + bt / 2, cz);
-      if (W2.E) bb2(bt, CS, x0 + CS - bt / 2, cz);
-      // 天井の蛍光灯（2 階の実ライトは届く距離を短くし、床スラブを抜けて 1 階を照らさない）
-      const lh = lightHash(c.gx, c.gz, 23);
-      if (!c.lightOff && (c.gx + c.gz) % 2 === 0 && lh % 5 !== 0) {
-        const off = lh % 4 === 0;
-        addBox(group, off ? m.lightOff : c.lightBad ? m.lightBad : m.light, 1.15, 0.04, 0.48, cx, top - 0.02, cz);
-        if (!off) addLight(cx, top - 0.06, cz, BIOMES[c.biome]?.light ?? 0xfffbe0, 1.6, !!c.lightBad, 3.7);
-      }
-      // 手すり（吹き抜け側）：rail 全通し / gap 中央 2.4m が欠けている / stair 階段の上り口だけ開いている
-      for (const [dir, kind] of Object.entries(up.rails || {})) {
-        const F = edgeFrame(c, dir), h = CS / 2;
-        const hole = kind === "gap" ? [-1.2, 1.2] : kind === "stair" ? [-STAIR_LANE / 2 - 0.05, STAIR_LANE / 2 + 0.05] : null;
-        const spans = hole ? [[-h, hole[0]], [hole[1], h]] : [[-h, h]];
-        for (const [a, b] of spans) {
-          if (b - a < 0.05) continue;
-          edgeBox(group, M.darkSteel, F, a, b, FH + 0.98, FH + 1.04, 0.03, 0.09);   // 笠木
-          edgeBox(group, M.darkSteel, F, a, b, FH + 0.5, FH + 0.53, 0.05, 0.07);    // 中桟
-          edgeBox(group, m.wall, F, a, b, FH, FH + 0.1, 0.02, 0.1);                 // 幅木（スラブの縁）
-          const n = Math.max(1, Math.round((b - a) / 0.8));
-          for (let k = 0; k <= n; k++) {
-            const u = a + ((b - a) * k) / n;
-            edgeBox(group, M.darkSteel, F, u - 0.02, u + 0.02, FH, FH + 1.0, 0.04, 0.08);
-          }
-        }
-        if (kind === "gap") {
-          // 折れて垂れ下がった笠木の切れ端
-          const bent = edgeBox(group, M.darkSteel, F, -1.2, -0.75, FH + 0.6, FH + 0.66, 0.03, 0.09);
-          bent.rotation.set(F.ax ? 0 : 0.5, 0, F.ax ? 0.5 : 0);
-        }
-      }
-      // 2 階の家具（当たり判定は 2 階用 lv: 1）
-      const n0 = solids.length;
-      const c2 = { gx: c.gx, gz: c.gz, walls: W2 };
-      const side2 = ["N", "S", "W", "E"].find((sd) => W2[sd]);
-      for (const p of up.props || []) {
-        if (!FD[p]) continue;
-        if (p === "chair" || !side2) {
-          // バルコニーの椅子：吹き抜けの方を向いて 1 脚
-          const toVoid = Object.keys(up.rails || {})[0];
-          const ry = toVoid ? { N: Math.PI, S: 0, W: -Math.PI / 2, E: Math.PI / 2 }[toVoid] : rr(7) * Math.PI * 2;
-          addChair(group, solids, cx + (rr(3) - 0.5) * 0.8, cz + (rr(4) - 0.5) * 0.8, ry, "chair");
-          anchors[anchors.length - 1].anchor.position.y = FH;
-          group.children.at(-1).position.y = FH + 0.004;
-          continue;
-        }
-        const [w, d] = FD[p];
-        let f = wallFrame(c2, side2, WALL_T + d / 2 + 0.04);
-        f = slideToCorner(c2, side2, f, w / 2 + 0.08);
-        furn(p, f.x, f.z, f.ry, { y: FH, noShadow: true });
-      }
-      for (let k = n0; k < solids.length; k++) solids[k].lv = 1;
-    }
 
     const merged = mergeStatic(group);
     return { group, lights, solids, anchors, merged, interactAt };
@@ -2528,21 +2457,56 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
   }
 
+  // 2 階のセル（c.up.kind === "floor"）は 1 階と同じ描画関数で作り、2 階の床の高さへ持ち上げた別のグループにする。
+  // 当たり判定は lv 1、照明は lv 1。階段室の照明は lv -1（どちらの階にいても候補）。
+  // 表示は setFloorView：1 階にいる間は 2 階のグループを隠し（階段の近くを除く）、2 階にいる間は 1 階を隠す
   function mountCell(c) {
     const key = `${c.gx},${c.gz}`;
     if (mounted.has(key)) return;
     const built = buildCell(c);
+    built.isStair = !!c.stair;
+    for (const L of built.lights) L.lv = c.stair ? -1 : 0;
     scene.add(built.group);
+    if (c.up?.kind === "floor") {
+      const FH = (c.up.floorH || 360) * PX;
+      const upper = buildCell({ ...c.up, gx: c.gx, gz: c.gz });
+      upper.group.position.y = FH;
+      scene.add(upper.group);
+      upper.group.updateMatrixWorld(true);
+      for (const L of upper.lights) { L.pos.y += FH; L.lv = 1; }
+      for (const s of upper.solids) s.lv = 1;
+      built.upper = upper;
+      built.lights.push(...upper.lights);
+      built.solids.push(...upper.solids);
+      built.anchors.push(...upper.anchors);
+    }
+    applyFloorView(built);
     for (const a of built.anchors) instancers[a.kind].add(a.anchor);
     mounted.set(key, built);
     solidsByCell.set(key, built.solids);
     lightsDirty = true;
+  }
+  let floorView = { level: 0, show1: true, show2: false };
+  function applyFloorView(b) {
+    b.group.visible = floorView.show1 || b.isStair;
+    if (b.upper) b.upper.group.visible = floorView.show2;
+  }
+  // level：プレイヤーの階（0 / 1）。show1 / show2：1 階・2 階のグループを描くか
+  function setFloorView(level, show1, show2) {
+    if (floorView.level === level && floorView.show1 === show1 && floorView.show2 === show2) return;
+    if (floorView.level !== level) lightsDirty = true;
+    floorView = { level, show1, show2 };
+    for (const b of mounted.values()) applyFloorView(b);
   }
 
   function unmountCell(key) {
     const built = mounted.get(key);
     if (!built) return;
     scene.remove(built.group);
+    if (built.upper) {
+      scene.remove(built.upper.group);
+      built.upper.merged.forEach((g) => g.dispose());
+    }
     doorsMounted.delete(key);
     elevMounted.delete(key);
     built.merged.forEach((g) => g.dispose());
@@ -2703,7 +2667,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   function refreshLights() {
     lightsDirty = false;
     const all = [];
-    for (const b of mounted.values()) all.push(...b.lights);
+    // 今いる階の照明だけ（階段室の照明はどちらの階でも）。床スラブ越しに別の階の壁を照らさない
+    for (const b of mounted.values()) for (const L of b.lights) if (L.lv === -1 || (L.lv || 0) === floorView.level) all.push(L);
     const p = camera.position;
     all.sort((a, b) => a.pos.distanceToSquared(p) - b.pos.distanceToSquared(p));
     activeLights = all.slice(0, MAX_LIGHTS);
@@ -2828,7 +2793,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   function setLightSwitch(on) { switchOn = on; }
 
   return {
-    mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setBiome, setDogMode, setEntity, render,
+    mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
     setPower, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
     setElevatorFloor, setPlateText, resetWorld,

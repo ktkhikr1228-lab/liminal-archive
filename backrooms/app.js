@@ -11,7 +11,7 @@
  *   （定期送信＋タブを閉じたとき sendBeacon）。フリーテキストは無い
  * - 階段だけの吹き抜け：上っても下りても同じ踊り場に戻される
  */
-import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
+import { createWorld, STAIR } from "./three_world.js";
 
 (function () {
   const boot = JSON.parse(document.getElementById("boot-data")?.textContent || "{}");
@@ -24,7 +24,8 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
 
   const CELL_SIZE = boot.cellSize || 340;
   const CS = CELL_SIZE;
-  const SEED = boot.seed || 20261211;
+  // シードはプレイごとにランダム（index.php が毎回作る。無ければここで作る）
+  const SEED = boot.seed || 1 + Math.floor(Math.random() * 999999);
   const IS_REAL_DAY = boot.isRealDay ? 1 : 0;
   const AREAS = ["library", "pool", "hospital", "parking", "dreamcore", "culdesac"];
   const AREA_NAME = {
@@ -182,41 +183,35 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
   // ---- 当たり判定 ----
   const cellAt = (x = camX, z = camZ) => cellMap.get(`${Math.floor(x / CS)},${Math.floor(z / CS)}`) || null;
 
-  // 2 層ブロック（1 階 / 2 階）。足元が UPPER_Y 以上なら 2 階の壁・手すり・家具で判定する
+  // 2 階建ての棟（1 階 / 2 階）。足元が UPPER_Y 以上なら 2 階の壁・家具で判定する
   const FLOOR_H = 360;               // 2 階の床の高さ（cm）。layout.php の FLOOR_H と揃える
   const UPPER_Y = FLOOR_H - 60;
   const STEP = 45;                   // 段差として上り下りできる高さ（cm）
-  const LANE_STAND = 50;             // 階段の中心線からこの距離までなら段の上に立てる（cm）
-  const LANE_SIDE = (STAIR_LANE * 100) / 2 + 40;   // 段の側面（体の半径ぶん外まで）
   const OPP = { N: "S", S: "N", W: "E", E: "W" };
-  const DIRV = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
-  // 階段のセル上の位置：hs = 段の高さ（cm）、u = 中心線からの横のずれ（cm）
+  const ALL_WALLS = { N: true, S: true, W: true, E: true };
+  // 階段のセル上の段の高さ（cm）。階段室は壁から壁までが段
   function stairAt(c, x, z) {
     const s = c.stair, fh = c.up?.floorH || FLOOR_H;
     const lx = x - c.gx * CS, lz = z - c.gz * CS;
-    let t, u;
-    if (s.dir === "N") { t = 1 - lz / CS; u = lx - CS / 2; }
-    else if (s.dir === "S") { t = lz / CS; u = lx - CS / 2; }
-    else if (s.dir === "W") { t = 1 - lx / CS; u = lz - CS / 2; }
-    else { t = lx / CS; u = lz - CS / 2; }
+    let t;
+    if (s.dir === "N") t = 1 - lz / CS;
+    else if (s.dir === "S") t = lz / CS;
+    else if (s.dir === "W") t = 1 - lx / CS;
+    else t = lx / CS;
     t = Math.min(1, Math.max(0, t));
-    return { hs: ((s.part + t) * fh) / 2, u: Math.abs(u) };
+    return ((s.part + t) * fh) / 2;
   }
-  // 2 階の高さでの壁（2 階の壁・手すり。手すりの欠け（gap）と階段の上り口（stair）は通れる）
+  // 2 階の高さでの壁：2 階の床のセルはそのセルの 2 階の壁。階段室は上る向き（2 段目は踊り場、1 段目は 2 段目）と、
+  // 2 段目の後ろ（1 段目）だけ開いている。棟の外は全部壁
   function upperWalls(c) {
-    const out = {}, u = c.up;
-    for (const [dir, [dx, dz]] of Object.entries(DIRV)) {
-      const nu = cellMap.get(`${c.gx + dx},${c.gz + dz}`)?.up;
-      if (!u || !nu) { out[dir] = true; continue; }
-      if (u.kind === "deck") {
-        out[dir] = !!u.walls?.[dir] || (nu.kind !== "deck" && (u.rails?.[dir] || "rail") === "rail");
-      } else if (nu.kind === "deck") {
-        out[dir] = !!nu.walls?.[OPP[dir]] || (nu.rails?.[OPP[dir]] || "rail") === "rail";
-      } else {
-        out[dir] = false;
-      }
+    const u = c.up;
+    if (u?.kind === "floor") return u.walls;
+    if (u?.kind === "shaft" && c.stair) {
+      const out = { ...ALL_WALLS, [c.stair.dir]: false };
+      if (c.stair.part === 1) out[OPP[c.stair.dir]] = false;
+      return out;
     }
-    return out;
+    return ALL_WALLS;
   }
   const wallsOf = (c, upper) => (upper ? upperWalls(c) : c.walls);
   // 足元の床の高さ（cm）：1 階の床・2 階の床（今の高さから届く場合だけ）・階段の段
@@ -224,10 +219,10 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
     const c = cellAt(x, z);
     if (!c) return 0;
     let g = 0;
-    if (c.up?.kind === "deck" && y >= (c.up.floorH || FLOOR_H) - STEP) g = c.up.floorH || FLOOR_H;
+    if (c.up?.kind === "floor" && y >= (c.up.floorH || FLOOR_H) - STEP) g = c.up.floorH || FLOOR_H;
     if (c.stair) {
-      const { hs, u } = stairAt(c, x, z);
-      if (u < LANE_SIDE - 20 && hs <= y + STEP) g = Math.max(g, hs);
+      const hs = stairAt(c, x, z);
+      if (hs <= y + STEP) g = Math.max(g, hs);
     }
     return g;
   }
@@ -237,13 +232,8 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
     if (!cell) return false;
     const upper = y >= UPPER_Y;
     if (world.blocked(x, z, upper ? 1 : 0)) return false;
-    if (cell.stair) {
-      // 段の正面は上れる高さまで。段の上にいる間は中心線から外れない（手すり）。横からは上れない
-      const { hs, u } = stairAt(cell, x, z);
-      if (u < LANE_STAND) { if (hs > y + STEP) return false; }
-      else if (y > STEP) return false;
-      else if (u < LANE_SIDE && hs > y + STEP) return false;
-    }
+    // 階段：今の足元から上れる高さの段まで（階段室の両側は壁）
+    if (cell.stair && stairAt(cell, x, z) > y + STEP) return false;
     if (upper && !cell.up) return false;
     const W = wallsOf(cell, upper);
     const margin = 52;
@@ -331,7 +321,7 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
     }
   }
 
-  // 足元の高さの更新：段・2 階の床へは滑らかに、手すりの欠けから踏み外したら重力で 1 階へ落ちる（エリアは変わらない）
+  // 足元の高さの更新：段・2 階の床へは滑らかに。足場が無くなったら重力で落ちる
   function updateVertical(dt) {
     const g = groundAt(camX, camZ, posY);
     if (posY > g + STEP) {
@@ -361,6 +351,17 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
     landDip *= Math.max(0, 1 - dt * 5);
   }
 
+  // ---- 1 階 / 2 階の描き分け：1 階にいる間は 2 階を描かない（階段室の 2 マス以内に近づいたら両方描く） ----
+  function updateFloorView(gx, gz) {
+    let near = false;
+    for (let dz = -2; dz <= 2 && !near; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (cellMap.get(`${gx + dx},${gz + dz}`)?.stair) { near = true; break; }
+      }
+    }
+    world.setFloorView(posY > FLOOR_H / 2 ? 1 : 0, posY < FLOOR_H - 30 || near, posY > 30 || near);
+  }
+
   // ---- カメラ・周囲の判定 ----
   function applyCamera() {
     const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
@@ -369,6 +370,7 @@ import { createWorld, STAIR, STAIR_LANE } from "./three_world.js";
     const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
     ensureChunkAround(gx, gz);
     const cell = cellMap.get(`${gx},${gz}`);
+    updateFloorView(gx, gz);
     if (cell) {
       document.body.dataset.biome = cell.biome;
       world.setBiome(cell);

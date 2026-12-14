@@ -6,7 +6,7 @@ require_once __DIR__ . '/maze.php';
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
 
-$seed      = (int)($_GET['seed'] ?? 20261211);
+$seed      = (int)($_GET['seed'] ?? mt_rand(10000, 999999));   // 通常はクライアントがプレイごとのシードを渡す
 $cx        = (int)($_GET['cx'] ?? 0);
 $cz        = (int)($_GET['cz'] ?? 0);
 $radius    = max(2, min(VIEW_RADIUS_CELLS, (int)($_GET['radius'] ?? VIEW_RADIUS_CELLS)));
