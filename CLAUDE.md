@@ -1,6 +1,6 @@
 ﻿# CLAUDE.md（Liminal Archive 唯一の正解仕様）
 
-> **優先ルール**：このファイルが現在の唯一の正解仕様。`backrooms/DESIGN.md` や `docs/handoff.md` の古い記述と矛盾する場合は、**必ずこの `CLAUDE.md` を優先する**。
+> **優先ルール**：このファイルが現在の唯一の正解仕様。`docs/handoff.md` の過去の記述と矛盾する場合は、**必ずこの `CLAUDE.md` を優先する**。
 
 ## プロジェクト概要
 - 本番リポジトリ：`C:\Users\katao\Dev\liminal-archive`（`main` push で Google Cloud Run 自動デプロイ）
