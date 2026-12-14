@@ -2566,8 +2566,22 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   // ・スイッチ前の地下倉庫：倉庫の hemi は全体に効くので、扉の向こうの Level 0 が浮かないよう弱める
   // ・スイッチ後：panelPower に合わせて霧色・hemi・蛍光灯が一斉に立ち上がる
   const darkFog = new THREE.Color(DARK_FOG);
-  const isBlackout = () => powerOnAt === Infinity && currentBiome !== "warehouse";
+  // forceDark：導入ムービーで鉄扉をくぐった瞬間からスイッチを押すまで（app.js が立てる）。カメラがどのセルにいても暗闇
+  let forceDark = false;
+  const isBlackout = () => forceDark || (powerOnAt === Infinity && currentBiome !== "warehouse");
+  function setForceDark(on) {
+    forceDark = !!on;
+    applyEnv(performance.now());
+  }
   function applyEnv(now) {
+    if (isBlackout()) {
+      // 完全な暗闇：環境光・環境マップ 0、霧と背景は DARK_FOG。実ライトと発光パネルは render で 0
+      hemi.intensity = 0;
+      scene.environmentIntensity = 0;
+      scene.fog.color.copy(darkFog);
+      scene.background.copy(darkFog);
+      return 0;
+    }
     const pp = panelPower(now);
     const k = currentBiome === "warehouse" ? 1 : pp;
     let hemiK, envI;
@@ -2795,7 +2809,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   return {
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
-    setPower, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
+    setPower, setForceDark, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
     setElevatorFloor, setPlateText, resetWorld,
     pressElevator() { elevPressedAt = performance.now(); },
     qualityState: () => ({ quality, autoStage, dpr: renderer.getPixelRatio(), bloom: bloomPass.enabled, fps: +fpsAvg.toFixed(1) }),

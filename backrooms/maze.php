@@ -65,8 +65,9 @@ const L0_R = 24;
 const L0_OX = 12;          // セル (0,0) が区画 (0,0) の lx=12 になるようにずらす
 const L0_OZ = 19;          // セル (0,0) が lz=19（地下倉庫の北端）
 const L0_PORTS = [5, 17];  // 区画の境目の固定の接続口（区画内の位置）
-const L0_TYPE_H = ['room' => 320, 'low' => 250, 'hall' => 330, 'atrium' => 1350, 'corr' => 300, 'warehouse' => 380,
-    'cab' => 260, 'stair' => 1350, 'scale' => 300];
+// 地下倉庫は真上にスーパー 1F のバックヤード（床 3.6m）があるので天井 3.4m。shaft は 1F へ上がる階段室
+const L0_TYPE_H = ['room' => 320, 'low' => 250, 'hall' => 330, 'atrium' => 1350, 'corr' => 300, 'warehouse' => 340,
+    'cab' => 260, 'stair' => 1350, 'scale' => 300, 'shaft' => SHAFT_H];
 // 天井の無い（白い霧に溶ける）区画。ビジュアル API の額縁などは置かない
 const FOG_TOP_H = 1000;
 
@@ -131,6 +132,7 @@ function l0_start_override(array &$S): void
     $R = L0_R;
     $rooms = [
         ['warehouse', 10, 19, 5, 5],  // 地下倉庫（セル -2..2, 0..4）
+        ['shaft', 12, 21, 1, 2],      // スーパー 1F から地下倉庫へ下りる階段（セル (0,2)〜(0,3)。南へ上る）
         ['room', 9, 15, 7, 4],        // 鉄扉の先の部屋（照明のスイッチ・自立ドア）
     ];
     $base = $S['nextId'];
@@ -179,6 +181,10 @@ function l0_start_override(array &$S): void
             $S['deco'][$i][$dir] = $kind;
         }
     };
+    $open(12, 20, 'S');                 // 階段の下り口（地下倉庫のセル (0,1) へ出る）
+    $S['stair'][12 + 21 * $R] = ['S', 0];
+    $S['stair'][12 + 22 * $R] = ['S', 1];
+    $S['entries'][] = 12 + 20 * $R;
     $open(12, 18, 'S');                 // 鉄扉（倉庫側のセル (12,19) が北向きの鉄扉として持つ）
     $S['deco'][12 + 19 * $R]['N'] = 'steel';
     $open(12, 14, 'S', 'frame');        // 北の廊下・部屋へ：ドア枠
@@ -200,6 +206,56 @@ function l0_start_override(array &$S): void
         11 + 21 * $R => 'boxes', 13 + 22 * $R => 'boxes', 11 + 23 * $R => 'boxes', 13 + 20 * $R => 'pallet',
         12 + 19 * $R => 'steel_door',
     ] + $S['spots'];
+}
+
+/**
+ * 地下倉庫の真上のスーパー 1F バックヤード（セル -2..2, 0..4 の上、床 3.6m）。導入ムービーの開始地点。
+ * 階段室 (0,2)〜(0,3) の上は床が無く、踊り場 (0,4) の北の辺だけが階段へ開いている。周りは壁で、Level 0 とはつながらない
+ */
+function l0_store_cell(int $gx, int $gz, int $h): array
+{
+    $shaft = fn(int $x, int $z): bool => $x === 0 && ($z === 2 || $z === 3);
+    $in = fn(int $x, int $z): bool => l0_is_warehouse($x, $z) && !$shaft($x, $z);
+    $D = ['N' => [0, -1], 'S' => [0, 1], 'W' => [-1, 0], 'E' => [1, 0]];
+    $walls = [];
+    foreach ($D as $dir => [$dx, $dz]) {
+        $walls[$dir] = !$in($gx + $dx, $gz + $dz) && !($gx === 0 && $gz === 4 && $dir === 'N');
+    }
+    // 棚（壁際）・段ボール・パレット。踊り場とその両脇は空ける
+    $props = [];
+    if (abs($gx) === 2) {
+        $props[] = 'shelf';
+    } elseif ($gx !== 0 && $gz <= 1) {
+        $props[] = ($gx + $gz) % 2 === 0 ? 'boxes' : 'pallet';
+    } elseif ($gx === 0 && $gz === 0) {
+        $props[] = 'boxes';
+    }
+    return [
+        'kind'      => 'floor',
+        'floorH'    => FLOOR_H,
+        'gx'        => $gx,
+        'gz'        => $gz,
+        'area'      => 'lobby',
+        'biome'     => 'warehouse',
+        'outdoor'   => false,
+        'wallH'     => UP_H,
+        'water'     => false,
+        'zone'      => 'store',
+        'fogTop'    => false,
+        'noVisual'  => true,
+        'isRoom'    => true,
+        'pillar'    => null,
+        'headers'   => [],
+        'guide'     => null,
+        'walls'     => $walls,
+        'steps'     => (object)[],
+        'edges'     => (object)[],
+        'silent'    => false,
+        'props'     => $props,
+        'interact'  => null,
+        'lightBad'  => $gx === -1 && $gz === 2,
+        'lightOff'  => $gx === 1 && $gz === 0,
+    ];
 }
 
 /** セル (gx, gz) の区画とその中の位置：[layout, i, lx, lz] */
@@ -258,6 +314,9 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
     $vend = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す（全売切）'];
     $tutCell = isset($L['tut'][$i]);
     $up = reg_up_cell($L, $i, $lx, $lz, 'lobby', $gx, $gz, $h2);
+    if ($up === null && $t === 'warehouse' && l0_is_warehouse($gx, $gz)) {
+        $up = l0_store_cell($gx, $gz, $h2);   // 真上のスーパー 1F バックヤード
+    }
     $stairInfo = $L['stair'][$i] ?? null;
     $entry = in_array($i, $L['entries'] ?? [], true);
     $dead = isset($L['dead'][$id]);
@@ -383,7 +442,7 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         $interact = ['kind' => 'steel_door', 'label' => '[E] 重い鉄扉を開ける'];
     }
 
-    $warehouse = $t === 'warehouse';
+    $warehouse = $t === 'warehouse' || ($t === 'shaft' && l0_is_warehouse($gx, $gz));
     $fogTop = $wh >= FOG_TOP_H;
     if ($fogTop || $warehouse) {
         $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
