@@ -9,6 +9,23 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-14 追加修正：スイッチ前の完全な暗闇・プールをさらに暗く・キャッシュ対策・Poly Haven GLB
+1. **スイッチ前の暗闇**：`powerOnAt === Infinity` のまま Level 0 側に入ったら（`isBlackout()`）、実ライト（SpotLight プール、倉庫の分も含む）0、発光パネル・消えた管の発光 0、hemi / environment 0.005、霧・背景 `0x020203`。
+   倉庫の実ライトは `distance` を `WAREHOUSE_LIGHT_DIST`（6.5m）に絞り、壁越しに扉の向こうを照らさない。スイッチを押すと Level 0 の照明・霧・hemi が立ち上がる。
+2. **プール**：床・壁の乗算色 `0xcfdbe0`、`hemi 0.18`、`lightK 0.35`、`panelK 0.45`、霧 18〜46m。
+3. **キャッシュ対策**：`index.php` の `asset_v()` で `style.css`・`app.js` に `?v=filemtime` を付け、importmap に `"./three_world.js": "./three_world.js?v=…"` を追加（app.js の import はそのまま）。
+4. **GLB**：Poly Haven（CC0）の `sofa_worn`・`chair_wood`・`cabinet_wood`・`plant_potted`・`bed_white` と `SOURCES.md` を `assets/models/` に追加（あわせて約 7.7MB）。
+- 確認：`php -l`・`node --check` OK。ヘッドレス Chrome でコンソールエラー 0、`three_world.js?v=…` で読まれること、スイッチ前のフレームが真っ黒なことを確認
+
+### 2026-12-14 実機試遊の指摘：描画距離の拡大・プールの照明・スイッチ前の明るさ漏れ
+1. **描画距離**：`maze.php` の `VIEW_RADIUS_CELLS` と `app.js` の `VIEW_RADIUS` を 6→10（21×21 セル、端まで約 34m）。
+   `three_world.js` の既定を `FOG_NEAR 14 / FOG_FAR 33 / CAMERA_FAR 48` に。屋外（parking・culdesac・dreamcore）は `fogFar 42`（dreamcore は near 16）。
+2. **プール／地下貯水池**：pool は `hemi 0.4`、霧 16〜42m、霧色・環境光色を少し落とした。BIOMES に `lightK`（天井の実ライト倍率）・`panelK`（発光パネル倍率）を追加し、pool は 0.7 / 0.75。reservoir の霧は 12〜38m。
+3. **スイッチ前の明るさ漏れ**：霧色・背景・hemi・environment は `applyEnv()` だけが決める（`setBiome` は霧色を直接書かず `fogBase` に覚えるだけ）。
+   スイッチ前（`powerOnAt === Infinity`）の Level 0 は霧・背景 `0x050506`、hemi 0.015、environment 0.01。地下倉庫にいる間は倉庫の hemi を 0.4 倍に抑える（hemi は全体に効くので扉の向こうが浮かないように）。
+   スイッチ後は `panelPower` に合わせて霧色・hemi・蛍光灯が一斉に立ち上がる。
+- 確認：`php -l`・`node --check` OK。ヘッドレス Chrome のスモークテストでコンソールエラー 0。導入中のスイッチ前は Level 0 側が真っ黒、点灯後はベージュの霧。21×21 で Level 0 は約 600 calls・30 万三角形（ソフトウェア描画で 2〜4 FPS なので実機での FPS は未確認）
+
 ### 2026-12-14 修正：一時救出ゲートの削除・AIC → メトロポリタン美術館・エラー時は文字化け
 - **一時救出ゲートを削除**：`areas.php`（`LIB_GATE`・`rescue_gate`・`gate` の対話）、`three_world.js`（門・表示板・緑の膜・材質、使われていなかった `escape_gate` / `addExitDoor` も）、`app.js`（`endRun("gate")`・帰還の印）、`api_log.php`（状態 `gate` と「帰還は上書きしない」処理。状態は observing / lost の 2 つ）、`style.css`。エリア間の探索は終わりなく続き、終わるのは ESC メニューの「探索を終える」だけ
 - **AIC → Met**：`api_visuals.php` の 1 番目のソースを Metropolitan Museum of Art Collection API に差し替え。v1 の `search` は 2026-10-01 に廃止（410）されたので `v1.1/search`（`hasImages`・`isPublicDomain`・`limit 40`）で ID を取り、`v1/objects/{id}` の `primaryImageSmall`（`images.metmuseum.org/CRDImages/*/web-large/*`）をプロキシ。作品 JSON は 30 日キャッシュ、1 回の一覧で新しく取りに行くのは 6 件まで（初回は 6〜7 件、キャッシュが育つと最大 16 件）。AIC を使っていた `api_art.php` は削除
@@ -313,9 +330,9 @@
 - 未確認：実 GPU での FPS（ヘッドレスはソフトウェア描画のため参考にならない）、捕獲→無敵→再配置の実際の流れ（深層まで行かないと敵が出ないため）、プール・屋外の見た目、高 DPI 画面での負荷
 
 ## 次のタスク
-- Cloud Run の実機で `?debug=1` を付けて FPS を確認。重ければ `VIEW_RADIUS` を 5 に下げる、または DPR の上限を 1.5 に戻す
+- Cloud Run の実機で `?debug=1` を付けて FPS を確認（描画半径 10 にしたので要注意）。重ければ `VIEW_RADIUS` / `VIEW_RADIUS_CELLS` を 8 に下げ、霧も合わせて縮める、または DPR の上限を 1.5 に戻す
 - 実機で捕獲後の流れと他バイオームを確認（敵はプレイ開始 45 秒後に出現する）
-- GLB の作成：`bed_white`・`chair_wood`・`sofa_worn`・`cabinet_wood`・`plant_potted`・`entity_amalgamation`（置けば自動で使われる。寸法は `three_world.js` の `FD`）
+- GLB の作成：`entity_amalgamation`（置けば自動で使われる。家具 5 種は Poly Haven 版を追加済み。寸法は `three_world.js` の `FD`）
 - ロビー以外のバイオームも PBR 化（同じ `loadPbr` / ワールド UV の仕組みを流用）、仮の箱（アーケード筐体など）の GLB 化
 - 観測記録を本当に永続化するなら Cloud Storage か Firestore へ（今は Cloud Run のローカルファイル）
 - 実機で導入ムービーの尺・各エリアの FPS を確認

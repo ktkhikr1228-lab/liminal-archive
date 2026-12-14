@@ -59,9 +59,12 @@ const BLOOM = { strength: 0.25, radius: 0.2, threshold: 1.0, scale: 0.5 }; // sc
 // ぼかしの段ごとの重み（既定 1.0〜0.2）。大きい段を弱め、画面全体に霞がかからないようにする
 const BLOOM_FACTORS = [1.0, 0.6, 0.3, 0.12, 0.04];
 const PANEL_EMISSIVE = 3.2;
-// 描画距離：app.js の VIEW_RADIUS（13×13 セル）の端は最短でも 6×3.4 ≒ 20.4m 先。
+// 描画距離：app.js の VIEW_RADIUS（21×21 セル）の端は最短でも 10×3.4 ≒ 34m 先。
 // 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
-const FOG_NEAR = 6, FOG_FAR = 20, CAMERA_FAR = 26;
+// 屋外エリアは BIOMES の fogFar で 42m まで伸ばす（端のセルは斜め方向なら 34m より遠い）
+const FOG_NEAR = 14, FOG_FAR = 33, CAMERA_FAR = 48;
+const DARK_FOG = 0x020203;   // 導入ムービーでスイッチを押す前の Level 0 の霧・背景（ほぼ黒）
+const WAREHOUSE_LIGHT_DIST = 6.5; // 倉庫の実ライトの届く距離（m）。壁を貫通して扉の向こうを照らさないよう倉庫内に収める
 const VENDING_URL = "assets/models/test_vending.glb";
 const DESK_URL = "assets/models/desk.glb";     // 1.2 × 0.7 × 0.72m、正面（引き出し側）+Z
 const CHAIR_URL = "assets/models/chair.glb";   // パイプ椅子 0.44 × 0.5 × 0.82m、正面（座る人の向き）+Z
@@ -73,15 +76,16 @@ const BIOMES = {
   lobby:     { floor: 0xc9b07a, wall: 0xfff4cc, ceil: 0xeee6cc, light: 0xf7e8c0, fog: 0x5e5749, pbr: true },
   // 遷移先のエリア。tex：[床, 壁, 天井] の手続きテクスチャ（AREA_TEX）。hemi：環境光、sky：屋外の空 [天頂, 地平]
   library:   { floor: 0xb08a62, wall: 0xffffff, ceil: 0x4a3524, light: 0xffd9a0, fog: 0x1d140d, hemi: 0.42, tex: "library", hfog: true },
-  pool:      { hemiSky: 0xeaf7fa, hemiGround: 0xbfe4ec, floor: 0xffffff, wall: 0xffffff, ceil: 0xf3f8f8, light: 0xeefcff, fog: 0x8fbcc4, hemi: 0.85, tex: "pool" },
-  reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 3, fogFar: 18 },
+  // lightK / panelK：天井の実ライト・発光パネルの強さの倍率（既定 1）。プールは静かなトーンに抑える
+  pool:      { hemiSky: 0xdbeef2, hemiGround: 0x9fc6cf, floor: 0xcfdbe0, wall: 0xcfdbe0, ceil: 0xf3f8f8, light: 0xe4f6fa, fog: 0x6f969e, hemi: 0.18, lightK: 0.35, panelK: 0.45, tex: "pool", fogNear: 18, fogFar: 46 },
+  reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 12, fogFar: 38 },
   hospital:  { hemiSky: 0xeef4f2, hemiGround: 0x8a968f, floor: 0xd2dbd4, wall: 0xffffff, ceil: 0xeef1ee, light: 0xe8f4ff, fog: 0x283030, hemi: 0.4, tex: "hospital" },
-  culdesac:  { hemiSky: 0x1a2238, hemiGround: 0x1a1812, floor: 0x55565a, wall: 0x9c8a72, ceil: 0x1f2937, light: 0xffc98a, fog: 0x0a0d15, outdoor: true, hemi: 0.2, tex: "culdesac", sky: [0x01020a, 0x10141f] },
+  culdesac:  { hemiSky: 0x1a2238, hemiGround: 0x1a1812, floor: 0x55565a, wall: 0x9c8a72, ceil: 0x1f2937, light: 0xffc98a, fog: 0x0a0d15, outdoor: true, hemi: 0.2, tex: "culdesac", sky: [0x01020a, 0x10141f], fogFar: 42 },
   cab:       { floor: 0x2b2b2b, wall: 0xc9ccd0, ceil: 0xb9bcbf, light: 0xf4f1e6, fog: 0x5e5749, hemi: 0.5, tex: "cab" },
   // スタートの地下倉庫（閉店後のスーパー）：コンクリート・ブロック壁・冷たい蛍光灯
   warehouse: { floor: 0x8d8b86, wall: 0xa7a59f, ceil: 0x4a4945, light: 0xdfe7ea, fog: 0x17191a },
-  parking:   { hemiSky: 0x2a3040, hemiGround: 0x3a2a1a, floor: 0x77787b, wall: 0x6b6f75, ceil: 0x1f2937, light: 0xffa24a, fog: 0x1a1410, outdoor: true, hemi: 0.2, tex: "parking", sky: [0x020308, 0x2a1d12] },
-  dreamcore: { hemiSky: 0xd6ebff, hemiGround: 0x7fae5a, floor: 0x8fd16a, wall: 0xf4f6f8, ceil: 0xe2e8f0, light: 0xffffff, fog: 0xd4eaf8, outdoor: true, hemi: 1.45, tex: "dreamcore", sky: [0x2f7be0, 0xd6ecfb], clouds: true, fogNear: 10, fogFar: 22 },
+  parking:   { hemiSky: 0x2a3040, hemiGround: 0x3a2a1a, floor: 0x77787b, wall: 0x6b6f75, ceil: 0x1f2937, light: 0xffa24a, fog: 0x1a1410, outdoor: true, hemi: 0.2, tex: "parking", sky: [0x020308, 0x2a1d12], fogFar: 42 },
+  dreamcore: { hemiSky: 0xd6ebff, hemiGround: 0x7fae5a, floor: 0x8fd16a, wall: 0xf4f6f8, ceil: 0xe2e8f0, light: 0xffffff, fog: 0xd4eaf8, outdoor: true, hemi: 1.45, tex: "dreamcore", sky: [0x2f7be0, 0xd6ecfb], clouds: true, fogNear: 16, fogFar: 42 },
 };
 
 // ---- 手続き生成テクスチャ（タイル目地・壁紙の縦縞） ----
@@ -653,7 +657,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(BIOMES.lobby.fog, FOG_NEAR, FOG_FAR);
-  scene.background = new THREE.Color(BIOMES.lobby.fog);
+  scene.background = new THREE.Color(BIOMES.lobby.fog);   // 以後は色だけ書き換える（applyEnv）
+  const fogBase = new THREE.Color(BIOMES.lobby.fog);       // 今いるバイオームの本来の霧色
 
   // 環境マップ（金属・ガラスの映り込み用。部屋全体のベースの明るさにもなる）
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -2484,17 +2489,41 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   }
 
   let baseHemi = HEMI_LOBBY;
+  // 電源（導入ムービー）に応じた霧色・背景・環境光。戻り値は発光パネルの点灯度
+  // ・スイッチ前（powerOnAt === Infinity）に Level 0 側へ入ったら完全な暗闇（isBlackout）：
+  //   霧・背景 0x020203、hemi / environment 0.005。実ライト（倉庫の分も含む）と発光パネルは render で 0 にする
+  // ・スイッチ前の地下倉庫：倉庫の hemi は全体に効くので、扉の向こうの Level 0 が浮かないよう弱める
+  // ・スイッチ後：panelPower に合わせて霧色・hemi・蛍光灯が一斉に立ち上がる
+  const darkFog = new THREE.Color(DARK_FOG);
+  const isBlackout = () => powerOnAt === Infinity && currentBiome !== "warehouse";
+  function applyEnv(now) {
+    const pp = panelPower(now);
+    const k = currentBiome === "warehouse" ? 1 : pp;
+    let hemiK, envI;
+    if (currentBiome === "warehouse") {
+      hemiK = powerOnAt === Infinity ? 0.4 : 1;
+      envI = 0.22 * hemiK;
+    } else {
+      hemiK = pp;
+      envI = 0.22 * pp;
+    }
+    hemi.intensity = Math.max(baseHemi * hemiK, 0.005);
+    scene.environmentIntensity = Math.max(envI, 0.005);
+    scene.fog.color.copy(darkFog).lerp(fogBase, k);
+    scene.background.copy(scene.fog.color);
+    return pp;
+  }
   function setBiome(cell) {
     // かごの中では霧・空を変えない（乗った階のまま。エリアが入れ替わってもかごの中は同じ見た目）
     if (!cell || cell.biome === currentBiome || cell.biome === "cab") return;
     currentBiome = cell.biome;
     const b = BIOMES[currentBiome] || BIOMES.lobby;
-    scene.fog.color.set(b.fog);
-    scene.background = new THREE.Color(b.fog);
+    fogBase.set(b.fog);
     scene.fog.near = b.fogNear ?? (b.outdoor ? FOG_NEAR + 2 : FOG_NEAR);
     scene.fog.far = b.fogFar ?? FOG_FAR;
     baseHemi = b.hemi ?? (currentBiome === "warehouse" ? 0.32 : b.pbr ? HEMI_LOBBY : 0.6);
-    hemi.intensity = baseHemi;
+    // 霧色・環境光の強さは applyEnv だけが決める（スイッチ前の Level 0 で明るい値が一瞬でも出ないように）
+    applyEnv(performance.now());
     hemi.color.set(b.hemiSky ?? HEMI_SKY);
     hemi.groundColor.set(b.hemiGround ?? HEMI_GROUND);
     sky.visible = !!b.sky;
@@ -2576,6 +2605,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       pl.visible = !!L;
       if (L) {
         pl.position.copy(L.pos); pl.color.set(L.color);
+        pl.distance = L.biome === "warehouse" ? WAREHOUSE_LIGHT_DIST : 9;
         pl.target.position.set(L.pos.x, L.pos.y - 3, L.pos.z);
         pl.target.updateMatrixWorld();
       }
@@ -2627,11 +2657,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     sky.position.copy(camera.position);
     rippleMap.offset.set((now * 0.00002) % 1, (now * 0.000013) % 1);
     curtainLitMat.emissiveIntensity = 0.55 + Math.abs(Math.sin(now * 0.0071) * Math.sin(now * 0.0023)) * 0.9 + (Math.random() < 0.05 ? 0.6 : 0);
-    // 電源（導入ムービー）：消灯中は環境光もほぼ消える（地下倉庫だけは別）
-    const pp = panelPower(now);
-    const envK = currentBiome === "warehouse" ? 1 : 0.06 + 0.94 * pp;
-    hemi.intensity = baseHemi * envK;
-    scene.environmentIntensity = 0.22 * envK;
+    const pp = applyEnv(now);
     const pressed = now - elevPressedAt < 4000;
     elevBtnMat.emissiveIntensity = pressed ? 2.6 : 0.25;
     indicatorMat.emissiveIntensity = pressed && Math.random() < 0.25 ? 0.15 : 0.9;
@@ -2639,15 +2665,18 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
 
     // 不調な蛍光灯の明滅（共有マテリアルなので全セル同時）
     const flick = Math.sin(now * 0.013) > 0.6 || Math.random() < 0.04 ? 0.15 : 1;
+    const blackout = isBlackout();
     for (const [bn, m] of biomeMats) {
-      const k = bn === "warehouse" ? 1 : pp;
-      m.lightBad.emissiveIntensity = PANEL_EMISSIVE * flick * k;
-      m.light.emissiveIntensity = PANEL_EMISSIVE * k;
-      m.lightDim.emissiveIntensity = PANEL_EMISSIVE * 0.32 * k;
+      const k = blackout ? 0 : bn === "warehouse" ? 1 : pp;
+      m.lightOff.emissiveIntensity = blackout ? 0 : 0.03;
+      const pk = k * (BIOMES[bn]?.panelK ?? 1);
+      m.lightBad.emissiveIntensity = PANEL_EMISSIVE * flick * pk;
+      m.light.emissiveIntensity = PANEL_EMISSIVE * pk;
+      m.lightDim.emissiveIntensity = PANEL_EMISSIVE * 0.32 * pk;
     }
     lightPool.forEach((pl, i) => {
       const L = activeLights[i];
-      if (L) pl.intensity = 11 * (L.k ?? 1) * (L.bad ? flick : 1) * lightPower(L, now);
+      if (L) pl.intensity = blackout ? 0 : 11 * (L.k ?? 1) * (BIOMES[L.biome]?.lightK ?? 1) * (L.bad ? flick : 1) * lightPower(L, now);
     });
 
     // 右クリック ズーム（縦画角を滑らかに切り替える）

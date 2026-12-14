@@ -9,6 +9,13 @@ function h(string $s): string
     return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
 }
 
+// キャッシュ対策：自前の JS / CSS に更新時刻を付け、デプロイ後に古いファイルが使われないようにする
+function asset_v(string $file): string
+{
+    $t = @filemtime(__DIR__ . '/' . $file);
+    return $file . '?v=' . ($t === false ? '0' : (string)$t);
+}
+
 $ctx  = load_world_context();
 $seed = (int)($_GET['seed'] ?? mt_rand(10000, 999999));
 $isRealDay = !empty($ctx['weather']['isDay']);
@@ -34,10 +41,12 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LIMINAL ARCHIVE // 3D Backrooms × Web API</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="<?= h(asset_v('style.css')) ?>">
+<!-- app.js の import "./three_world.js" もここでバージョン付きの URL に置き換える -->
 <script type="importmap">
 {
   "imports": {
+    "./three_world.js": "./<?= h(asset_v('three_world.js')) ?>",
     "three": "./vendor/three/build/three.module.js",
     "three/addons/": "./vendor/three/addons/"
   }
@@ -154,6 +163,6 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
   </div>
 
   <script id="boot-data" type="application/json"><?= $bootJson ?></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="<?= h(asset_v('app.js')) ?>"></script>
 </body>
 </html>

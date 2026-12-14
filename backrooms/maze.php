@@ -20,7 +20,7 @@ require_once __DIR__ . '/areas.php';
 
 const WORLD_CELL_SIZE = 340;
 // Three.js の描画半径（セル数）。app.js の VIEW_RADIUS と揃える
-const VIEW_RADIUS_CELLS = 6;
+const VIEW_RADIUS_CELLS = 10;   // 21×21 セル（約 34m 四方）
 
 function coord_hash(int $seed, int $x, int $z, int $salt = 0): int
 {

@@ -36,7 +36,7 @@ import { createWorld, STAIR } from "./three_world.js";
 
   // ---- セルのキャッシュと 13×13 の描画範囲 ----
   const cellMap = new Map();
-  const VIEW_RADIUS = 6;
+  const VIEW_RADIUS = 10;   // 21×21 セル。maze.php の VIEW_RADIUS_CELLS と揃える
   const fetchedArea = new Set();
   const mountedCells = new Set();
   let lastChunkKey = "";
