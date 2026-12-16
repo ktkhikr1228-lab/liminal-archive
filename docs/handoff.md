@@ -10,6 +10,22 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-16 全エリア共通の基盤：dGPU 指定・霧の最小化・Space ジャンプ・統一 up ベクトルの重力回転
+- **レンダラー**：`WebGLRenderer({ powerPreference: "high-performance" })`（RTX 3060 + Intel UHD で dGPU を選ばせる）。`world.rendererInfo()` で実際のコンテキスト属性・霧・カメラ姿勢を読める
+- **霧の最小化**：屋内の線形霧を 14〜33m → 24〜34m（24m までは霧なし。34m で閉じるのは VIEW_RADIUS の端のセルの出し入れを隠すためだけ）。地下貯水池の fogNear 12 → 24。
+  白い高さの霧（`addHeightFog`、図書館・Level 0 の吹き抜け）は `HEIGHT_FOG = false` で廃止（呼び出し側はそのまま、シェーダーは差し替えない）
+- **屋外の天気の霧**：`world.setWeatherFog(sky)`。Open-Meteo の `ctx.weather.sky`（clear / cloudy / rain / storm / fog）で屋外バイオームの fogNear / fogFar に倍率を掛ける。起動時に app.js が呼ぶ
+- **Space ジャンプ**（`app.js` の `jump` / `updateVertical`）：初速 390cm/s・重力 980cm/s²（跳び上がる高さ ≒ 70〜78cm）。接地中だけ。頭（足元 +175cm）が天井（`ceilingAt`：1 階はセルの `wallH`、2 階は床 + 2 階の壁の高さ、屋外は無し）に当たると上昇を止める。
+  スタート画面（intro の keydown は全キー無視）・ムービー・モーダル・本・ESC メニュー・エレベーターの中では跳ばない。床の穴は上昇中（`velY < 0`）には落ちない
+- **統一 up ベクトルの重力**（`app.js`）：`playerUp` / `targetUp` / `gravityQuat`（+Y → playerUp）/ `targetQuat`。`setGravityUp(x, y, z)` で目標を変えると、`gravityQuat.rotateTowards(targetQuat, 2.4rad/s)` で
+  0° → 90° → 180° と連続に回る（今の目標から新しい目標への最短回転を積むので向きの基準が飛ばない）。カメラは `three_world.js` の `setCamera` が `gravityQuat * yaw * pitch`、位置は足元 + 体の上方向 × 目の高さ。
+  重力が +Y で止まっている間は従来の床・階段・2 階の判定のまま。それ以外（壁歩き・天井・回転中、`gravMode`）は WASD を接平面（体の基底の XZ 面）で動かし、重力とジャンプは playerUp 沿い、
+  当たり判定は「足元〜頭を今のセルの箱（床 0・天井 `wallH`・壁のある辺）に収める」汎用の判定（家具・2 階は未対応。各エリアで重力を使う段で拡張する）。+Y に戻り切ったら残った yaw の回りを視点へ移して従来の判定へ戻る。
+  エリアの移動で重力は元に戻る（`resetGravity`）。`?debug=1` の `__liminal.setGravityUp(x,y,z)`・`resetGravity()`・`jump()`・`gravity()`（mode / grounded / playerUp / targetUp / quat / angleDeg）
+- 懐中電灯・仮救済ゲートの未使用コードは残っていなかった（コメントの言及だけ整理）
+- 実測（ヘッドレス Chrome）：`powerPreference` = high-performance、霧 24〜34m。スタート画面で Space → 変化なし（ムービーも始まらない）。プレイ中に Space → posY 0 → 67.9（約 1.6FPS で dt が 0.05 に切られた値）→ 0 に着地。ESC メニュー中の Space → 変化なし。
+  重力 (0,1,0) → (1,0,0) → (0,-1,0) → (0,1,0)：角度は 6.9° 刻みで 0 → 90 → 180 → 0 と連続、NaN なし、各姿勢で W/S/D の移動の up 成分 0。Level 0・図書館で見上げても白く潰れない。全 7 エリアでコンソールエラー 0
+
 ### 2026-12-16 未マージブランチの統合・イントロを最新仕様に（クリック開始・スイッチ前は薄暗い・融合体が覗く・[E] で点灯）
 - `chore/repo-cleanup`（README 追加・古い DESIGN.md / threejs-migration.md 削除）と `feat/intro-store-stairs`（1F バックヤード → 階段 → 地下倉庫のイントロ）を `main` にマージ。`CLAUDE.md` の衝突は `main` 側を採用
 - **クリック開始のみ**（`app.js` の keydown）：スタート画面ではどのキー（Enter・Space を含む）でも始まらない。`#opening-stage` のクリックだけでムービー開始・ポインタロック

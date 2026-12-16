@@ -60,9 +60,9 @@ const BLOOM = { strength: 0.25, radius: 0.2, threshold: 1.0, scale: 0.5 }; // sc
 const BLOOM_FACTORS = [1.0, 0.6, 0.3, 0.12, 0.04];
 const PANEL_EMISSIVE = 3.2;
 // 描画距離：app.js の VIEW_RADIUS（21×21 セル）の端は最短でも 10×3.4 ≒ 34m 先。
-// 霧をその手前で閉じ、セルの出し入れが見えないようにする（Fog は線形なので near/far で濃さを調整）
-// 屋外エリアは BIOMES の fogFar で 42m まで伸ばす（端のセルは斜め方向なら 34m より遠い）
-const FOG_NEAR = 14, FOG_FAR = 33, CAMERA_FAR = 48;
+// 屋内の霧は最小限：24m までは霧なしで、ライトの減衰と影で奥行きを出す。端のセルの出し入れを隠すためだけに 24〜34m で閉じる
+// 屋外エリアは BIOMES の fogNear / fogFar に、Open-Meteo の天気（setWeatherFog）で霧を足す
+const FOG_NEAR = 24, FOG_FAR = 34, CAMERA_FAR = 48;
 const DARK_FOG = 0x020203;   // 導入ムービーでスイッチを押す前の Level 0 の霧・背景（ほぼ黒）
 const PANEL_OFF_COLOR = 0x3a3a38;   // 消えている天井パネル（lightOff・スイッチ前）のダークグレー
 // スイッチ前の Level 0 の薄暗さ：弱い環境光＋鉄扉の上の非常灯 1 灯。壁・角・スイッチの位置がうっすら分かる程度
@@ -81,7 +81,7 @@ const BIOMES = {
   library:   { floor: 0xb08a62, wall: 0xffffff, ceil: 0x4a3524, light: 0xffd9a0, fog: 0x1d140d, hemi: 0.42, tex: "library", hfog: true },
   // lightK / panelK：天井の実ライト・発光パネルの強さの倍率（既定 1）。プールは静かなトーンに抑える
   pool:      { hemiSky: 0xdbeef2, hemiGround: 0x9fc6cf, floor: 0xcfdbe0, wall: 0xcfdbe0, ceil: 0xf3f8f8, light: 0xe4f6fa, fog: 0x6f969e, hemi: 0.18, lightK: 0.35, panelK: 0.45, tex: "pool", fogNear: 18, fogFar: 46 },
-  reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 12, fogFar: 38 },
+  reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 24, fogFar: 38 },
   hospital:  { hemiSky: 0xeef4f2, hemiGround: 0x8a968f, floor: 0xd2dbd4, wall: 0xffffff, ceil: 0xeef1ee, light: 0xe8f4ff, fog: 0x283030, hemi: 0.4, tex: "hospital" },
   culdesac:  { hemiSky: 0x1a2238, hemiGround: 0x1a1812, floor: 0x55565a, wall: 0x9c8a72, ceil: 0x1f2937, light: 0xffc98a, fog: 0x0a0d15, outdoor: true, hemi: 0.2, tex: "culdesac", sky: [0x01020a, 0x10141f], fogFar: 42 },
   cab:       { floor: 0x2b2b2b, wall: 0xc9ccd0, ceil: 0xb9bcbf, light: 0xf4f1e6, fog: 0x5e5749, hemi: 0.5, tex: "cab" },
@@ -321,9 +321,12 @@ const blobShadowTex = () => {
 // 擬似 AO 用の帯の幅（m）
 const AO_WALL_LO = 0.34, AO_WALL_HI = 0.28, AO_FLOOR = 0.42, AO_CORNER = 0.42;
 
-// ---- 白フォグの吹き抜け：高さで白い霧に溶ける（ワールド座標の y で白へ混ぜる。床〜天井 3m 台のセルには影響しない） ----
+// ---- 高さの白い霧（ハイトフォグ）：廃止 ----
+// 見上げたときに上の階（3F〜6F+）の積層が白く潰れないよう、HEIGHT_FOG を false にしてシェーダーを差し替えない（呼び出し側はそのまま）
+const HEIGHT_FOG = false;
 const HFOG_FROM = 4.2, HFOG_TO = 12.6;
 function addHeightFog(mat) {
+  if (!HEIGHT_FOG) return mat;
   if (!mat || mat.userData.hfog) return mat;
   mat.userData.hfog = true;
   const prev = mat.onBeforeCompile;
@@ -650,7 +653,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   const CS = cellSize * PX;
 
   // ---- renderer / scene / camera ----
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  // デュアル GPU（RTX 3060 + Intel UHD）で必ず dGPU を使わせる
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -812,7 +816,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   const frostTex = frostedWindowTex();
   const windowMat = new THREE.MeshStandardMaterial({
     color: 0x2a2a2c, emissiveMap: frostTex, emissive: 0xffffff, emissiveIntensity: 0.75,
-    roughness: 0.34, metalness: 0, envMapIntensity: 1.6, ...decalOpts, // 低すぎると懐中電灯の映り込みが点で白飛びする
+    roughness: 0.34, metalness: 0, envMapIntensity: 1.6, ...decalOpts, // 低すぎると映り込みが点で白飛びする
   });
   // アルミサッシ（つや消しの陽極酸化アルミ）
   const sashMat = new THREE.MeshStandardMaterial({ color: 0x9a9c9e, metalness: 0.85, roughness: 0.38 });
@@ -2556,12 +2560,23 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   let dogMode = false;
   let currentBiome = "lobby";
 
+  // ---- 重力の基底（統一 up ベクトル）：カメラの姿勢 = gravityQuat * yaw * pitch ----
+  // gravityQuat は「普通の床の上（up = +Y）」から今の重力の上方向への回転。単位元なら従来どおり
+  const gravityQuat = new THREE.Quaternion();
+  const _qYaw = new THREE.Quaternion(), _qPitch = new THREE.Quaternion(), _off = new THREE.Vector3();
+  const AXIS_X = new THREE.Vector3(1, 0, 0), AXIS_Y = new THREE.Vector3(0, 1, 0);
+  function setGravityQuat(q) { gravityQuat.copy(q).normalize(); }
+
   // bobPx：上下の揺れ、swayPx：左右の重心移動（視線に直交）、dropM：屈んだぶん目の高さを下げる量（m）
-  function setCamera(xPx, zPx, yawDeg, pitchDeg, bobPx, swayPx = 0, dropM = 0) {
+  // feetYPx：足元のワールド y（px）。重力が回っている間は足元の 3 次元位置（xPx, feetYPx, zPx）から、
+  // 体の上方向（gravityQuat で回した +Y）へ目の高さだけ離れた位置にカメラを置く
+  function setCamera(xPx, zPx, yawDeg, pitchDeg, bobPx, swayPx = 0, dropM = 0, feetYPx = 0) {
     const yr = THREE.MathUtils.degToRad(yawDeg);
-    camera.position.set((xPx + Math.cos(yr) * swayPx) * PX, EYE_H - dropM + bobPx * PX, (zPx + Math.sin(yr) * swayPx) * PX);
-    camera.rotation.y = THREE.MathUtils.degToRad(-yawDeg);
-    camera.rotation.x = THREE.MathUtils.degToRad(pitchDeg);
+    _off.set(Math.cos(yr) * swayPx * PX, EYE_H - dropM + bobPx * PX, Math.sin(yr) * swayPx * PX).applyQuaternion(gravityQuat);
+    camera.position.set(xPx * PX + _off.x, feetYPx * PX + _off.y, zPx * PX + _off.z);
+    _qYaw.setFromAxisAngle(AXIS_Y, THREE.MathUtils.degToRad(-yawDeg));
+    _qPitch.setFromAxisAngle(AXIS_X, THREE.MathUtils.degToRad(pitchDeg));
+    camera.quaternion.copy(gravityQuat).multiply(_qYaw).multiply(_qPitch);
     const cellKey = `${Math.floor(camera.position.x / CS)},${Math.floor(camera.position.z / CS)}`;
     if (cellKey !== lastLightCell) { lastLightCell = cellKey; lightsDirty = true; }
   }
@@ -2605,6 +2620,18 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     scene.background.copy(scene.fog.color);
     return pp;
   }
+  // Open-Meteo の天気（api_client.php の sky：clear / cloudy / rain / storm / fog）→ 屋外の霧の near / far の倍率
+  const WEATHER_FOG = { clear: [1, 1], cloudy: [0.95, 1], rain: [0.6, 0.75], storm: [0.45, 0.6], fog: [0.25, 0.45] };
+  const weatherFog = { near: 1, far: 1 };
+  function setWeatherFog(sky) {
+    const [n, f] = WEATHER_FOG[sky] || WEATHER_FOG.clear;
+    weatherFog.near = n; weatherFog.far = f;
+    const b = BIOMES[currentBiome];
+    if (b?.outdoor) {
+      scene.fog.near = (b.fogNear ?? FOG_NEAR + 2) * n;
+      scene.fog.far = (b.fogFar ?? FOG_FAR) * f;
+    }
+  }
   function setBiome(cell) {
     // かごの中では霧・空を変えない（乗った階のまま。エリアが入れ替わってもかごの中は同じ見た目）
     if (!cell || cell.biome === currentBiome || cell.biome === "cab") return;
@@ -2613,6 +2640,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     fogBase.set(b.fog);
     scene.fog.near = b.fogNear ?? (b.outdoor ? FOG_NEAR + 2 : FOG_NEAR);
     scene.fog.far = b.fogFar ?? FOG_FAR;
+    // 屋外だけ、実際の天気（Open-Meteo）で霧を濃くする
+    if (b.outdoor) { scene.fog.near *= weatherFog.near; scene.fog.far *= weatherFog.far; }
     baseHemi = b.hemi ?? (currentBiome === "warehouse" ? 0.32 : b.pbr ? HEMI_LOBBY : 0.6);
     // 霧色・環境光の強さは applyEnv だけが決める（スイッチ前の Level 0 で明るい値が一瞬でも出ないように）
     applyEnv(performance.now());
@@ -2816,9 +2845,11 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   return {
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
-    setPower, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
+    setPower, setLightSwitch, setGravityQuat, setWeatherFog, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
     setElevatorFloor, setPlateText, resetWorld,
     pressElevator() { elevPressedAt = performance.now(); },
+    rendererInfo: () => ({ powerPreference: renderer.getContext().getContextAttributes()?.powerPreference ?? null, fogNear: scene.fog.near, fogFar: scene.fog.far,
+      cam: camera.position.toArray(), quat: camera.quaternion.toArray() }),
     qualityState: () => ({ quality, autoStage, dpr: renderer.getPixelRatio(), bloom: bloomPass.enabled, fps: +fpsAvg.toFixed(1) }),
     three: {
       scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo, artState, vendingCount: () => instancers.vending.count(),

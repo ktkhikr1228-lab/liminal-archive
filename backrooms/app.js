@@ -11,6 +11,7 @@
  *   （定期送信＋タブを閉じたとき sendBeacon）。フリーテキストは無い
  * - 階段だけの吹き抜け：上っても下りても同じ踊り場に戻される
  */
+import * as THREE from "three";
 import { createWorld, STAIR } from "./three_world.js";
 
 (function () {
@@ -101,6 +102,7 @@ import { createWorld, STAIR } from "./three_world.js";
     dogUrl: boot.ctx?.dog?.ok ? `api_visuals.php?u=${encodeURIComponent(boot.ctx.dog.url)}` : "",
   });
   world.setQuality(settings.quality);
+  world.setWeatherFog(boot.ctx?.weather?.sky || "clear");   // 屋外エリアの霧を実際の天気（Open-Meteo）に合わせる
   world.setPower(false);     // Level 0 の照明は導入ムービーのスイッチまで消えている
   // 屋内の額縁・掲示板・モニターの写真（5 種の API の共通プール）
   // 一覧が取れなければ（API の全滅・通信エラー）全枠を文字化けにする
@@ -326,13 +328,38 @@ import { createWorld, STAIR } from "./three_world.js";
     }
   }
 
-  // 足元の高さの更新：段・2 階の床へは滑らかに。足場が無くなったら重力で落ちる
+  // ---- ジャンプ・重力 ----
+  const GRAVITY = 980;     // 重力加速度（cm/s²）
+  const JUMP_V = 390;      // Space で跳ぶ初速（cm/s）。跳び上がる高さ ≒ 78cm
+  const HEAD_H = 175;      // 足元から頭のてっぺんまで（cm）。天井に頭が当たったら上昇を止める
+  // 頭上の天井の高さ（cm）：2 階にいれば 2 階の天井、1 階はそのセルの天井（2 階のスラブの下）。屋外は無し
+  function ceilingAt(x, z, y) {
+    const c = cellAt(x, z);
+    if (!c || c.outdoor) return Infinity;
+    if (y >= UPPER_Y && c.up) return (c.up.floorH || FLOOR_H) + (c.up.wallH || 300);
+    return c.wallH || 340;
+  }
+  // Space：接地しているときだけ跳ぶ（ムービー・タイトル・モーダル・ESC メニュー中は keydown の手前で弾く）
+  function jump() {
+    if (phase !== "play" || modalOpen || bookOpen || paused) return;
+    if (gravityOn()) {
+      if (gravGrounded) { velUp = JUMP_V; gravGrounded = false; }
+      return;
+    }
+    if (airborne || velY !== 0) return;
+    velY = -JUMP_V;
+    airborne = true;
+  }
+
+  // 足元の高さの更新：段・2 階の床へは滑らかに。足場が無くなったら重力で落ちる。ジャンプ中（velY < 0）は上昇して頭を天井で止める
   function updateVertical(dt) {
     const g = groundAt(camX, camZ, posY);
-    if (posY > g + STEP) {
+    if (posY > g + STEP || velY < 0) {
       airborne = true;
-      velY += 980 * dt;
+      velY += GRAVITY * dt;
       posY = Math.max(g, posY - velY * dt);
+      const ceil = ceilingAt(camX, camZ, posY);
+      if (posY + HEAD_H > ceil) { posY = Math.max(g, ceil - HEAD_H); if (velY < 0) velY = 0; }
       // 壁際に落ちたら部屋の内側へ押し出す（着地後に壁の当たり判定へ食い込まないように）
       if (!canStand(camX, camZ, Math.min(posY, UPPER_Y - 1))) {
         const c = cellAt();
@@ -343,17 +370,100 @@ import { createWorld, STAIR } from "./three_world.js";
         }
       }
     }
-    if (posY <= g + STEP) {
+    if (posY <= g + STEP && velY >= 0) {
       if (airborne) {
         // 着地：膝が沈む
         airborne = false;
         if (velY > 450) { landDip = Math.min(0.55, velY / 1600); playStep(1); }
+        else if (velY > 250) playStep(0.6);
         velY = 0;
       }
       posY += (g - posY) * Math.min(1, dt * 16);
       if (Math.abs(g - posY) < 0.5) posY = g;
     }
     landDip *= Math.max(0, 1 - dt * 5);
+  }
+
+  // ---- 統一 up ベクトルの重力（0° → 90° → 180° を滑らかに回る） ----
+  // playerUp：今の体の上方向。targetUp：向かう先。gravityQuat：+Y を playerUp へ回す基底（カメラ = gravityQuat * yaw * pitch）。
+  // targetUp が変わると gravityQuat が targetQuat へ一定の角速度で球面補間（rotateTowards）する。
+  // 重力が普通（+Y）で止まっている間は従来の床・階段・2 階の判定（updateVertical / canStand）をそのまま使い、
+  // それ以外（壁歩き・天井・回転中）は「足元 (camX, posY, camZ) を今のセルの箱（床・天井・壁）に閉じ込める」汎用の判定で動く
+  const UP0 = new THREE.Vector3(0, 1, 0);
+  const playerUp = new THREE.Vector3(0, 1, 0), targetUp = new THREE.Vector3(0, 1, 0);
+  const gravityQuat = new THREE.Quaternion(), targetQuat = new THREE.Quaternion();
+  const GRAV_TURN = 2.4;   // 重力の向きが回る速さ（rad/s。90° ≒ 0.65 秒、180° ≒ 1.3 秒）
+  let velUp = 0, gravGrounded = false, gravMode = false;
+  const gravityOn = () => gravMode;
+  const _v = new THREE.Vector3(), _mv = new THREE.Vector3(), _d = new THREE.Quaternion();
+  function setGravityUp(x, y, z) {
+    const n = new THREE.Vector3(x, y, z);
+    if (!(n.lengthSq() > 1e-8) || !Number.isFinite(n.x + n.y + n.z)) return false;
+    n.normalize();
+    // 今の目標から新しい目標への最短回転を積む（向きの基準が飛ばない。180° は垂直な軸で回る）
+    _d.setFromUnitVectors(targetUp, n);
+    targetQuat.premultiply(_d).normalize();
+    targetUp.copy(n);
+    if (!gravMode) { gravMode = true; velUp = -velY; velY = 0; gravGrounded = !airborne; }
+    return true;
+  }
+  function resetGravity() {
+    gravityQuat.identity(); targetQuat.identity();
+    playerUp.copy(UP0); targetUp.copy(UP0);
+    gravMode = false; velUp = 0;
+    world.setGravityQuat(gravityQuat);
+  }
+  // 体（足元〜頭、太さ GRAV_R）を今のセルの箱に収める。押し戻しが up 向きなら接地、逆向きなら頭を打った
+  const GRAV_R = 52;   // canStand の壁の margin と同じ（普通の重力へ戻った瞬間に壁へ食い込んでいないように）
+  function collideGravity() {
+    const hx = camX + playerUp.x * HEAD_H, hy = posY + playerUp.y * HEAD_H, hz = camZ + playerUp.z * HEAD_H;
+    const c = cellAt((camX + hx) / 2, (camZ + hz) / 2) || cellAt();
+    if (!c) return { x: 0, y: 0, z: 0 };
+    const x0 = c.gx * CS, z0 = c.gz * CS, W = c.walls || {};
+    const lo = { x: W.W ? x0 : -Infinity, y: 0, z: W.N ? z0 : -Infinity };
+    const hi = { x: W.E ? x0 + CS : Infinity, y: c.outdoor ? Infinity : c.wallH || 340, z: W.S ? z0 + CS : Infinity };
+    const feet = { x: camX, y: posY, z: camZ }, head = { x: hx, y: hy, z: hz };
+    const push = { x: 0, y: 0, z: 0 };
+    for (const a of ["x", "y", "z"]) {
+      const m = GRAV_R * (1 - Math.abs(playerUp[a])) + 2 * Math.abs(playerUp[a]);
+      const mn = Math.min(feet[a], head[a]) - m, mx = Math.max(feet[a], head[a]) + m;
+      if (mn < lo[a]) push[a] = lo[a] - mn;
+      else if (mx > hi[a]) push[a] = hi[a] - mx;
+    }
+    camX += push.x; posY += push.y; camZ += push.z;
+    return push;
+  }
+  function updateGravity(dt, f, s, dist) {
+    gravityQuat.rotateTowards(targetQuat, GRAV_TURN * dt);
+    playerUp.copy(UP0).applyQuaternion(gravityQuat).normalize();
+    world.setGravityQuat(gravityQuat);
+    // 前後左右は playerUp に直交する接平面（体の基底の XZ 面）で、重力とジャンプは playerUp 沿い
+    const rad = (camYaw * Math.PI) / 180, len = Math.hypot(f, s) || 1;
+    _mv.set(Math.sin(rad) * f / len + Math.cos(rad) * s / len, 0, -Math.cos(rad) * f / len + Math.sin(rad) * s / len)
+      .multiplyScalar(f || s ? dist : 0).applyQuaternion(gravityQuat);
+    velUp -= GRAVITY * dt;
+    _v.copy(playerUp).multiplyScalar(velUp * dt).add(_mv);
+    camX += _v.x; posY += _v.y; camZ += _v.z;
+    const p = collideGravity();
+    const along = p.x * playerUp.x + p.y * playerUp.y + p.z * playerUp.z;
+    gravGrounded = along > 0.01;
+    if (along > 0.01 && velUp < 0) velUp = 0;      // 着地
+    if (along < -0.01 && velUp > 0) velUp = 0;     // 頭を打った
+    // 普通の重力に戻り切ったら、残った yaw の回りを視点の向きへ移して従来の判定へ戻す
+    if (targetUp.distanceTo(UP0) < 1e-6 && gravityQuat.angleTo(targetQuat) < 1e-4) {
+      const yawRes = 2 * Math.atan2(targetQuat.y, targetQuat.w);
+      camYaw = (((camYaw - (yawRes * 180) / Math.PI) % 360) + 360) % 360;
+      velY = -velUp;
+      airborne = true;
+      resetGravity();
+      // 念のため、立てない位置（家具・角）ならセルの中心へ寄せる
+      const c = cellAt();
+      for (let i = 0; c && i < 40 && !canStand(camX, camZ, Math.min(posY, UPPER_Y - 1)); i++) {
+        const tx = (c.gx + 0.5) * CS - camX, tz = (c.gz + 0.5) * CS - camZ, d = Math.hypot(tx, tz) || 1;
+        camX += (tx / d) * Math.min(d, 10); camZ += (tz / d) * Math.min(d, 10);
+      }
+    }
+    return Math.hypot(_mv.x, _mv.y, _mv.z);
   }
 
   // ---- 1 階 / 2 階の描き分け：1 階にいる間は 2 階を描かない（階段室の 2 マス以内に近づいたら両方描く） ----
@@ -371,7 +481,10 @@ import { createWorld, STAIR } from "./three_world.js";
   function applyCamera() {
     const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
     const sway = settings.bob ? Math.sin(stepPhase / 2) * 1.2 * bobAmp : 0;
-    if (phase !== "intro" && phase !== "wake") world.setCamera(camX, camZ, camYaw, camPitch, bobV + rideShake(), sway, eyeDrop - stairRise - posY / 100 + landDip);
+    if (phase !== "intro" && phase !== "wake") {
+      if (gravMode) world.setCamera(camX, camZ, camYaw, camPitch, bobV, sway, eyeDrop + landDip, posY);
+      else world.setCamera(camX, camZ, camYaw, camPitch, bobV + rideShake(), sway, eyeDrop - stairRise - posY / 100 + landDip);
+    }
     const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
     ensureChunkAround(gx, gz);
     const cell = cellMap.get(`${gx},${gz}`);
@@ -482,6 +595,7 @@ import { createWorld, STAIR } from "./three_world.js";
     registerCells(cells);
     markFetched(0, 0, VIEW_RADIUS);
     posY = 0; velY = 0; airborne = false; landDip = 0;
+    resetGravity();
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
     levelPowered = true; hidePeek();
     world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
@@ -594,6 +708,7 @@ import { createWorld, STAIR } from "./three_world.js";
       if (!ok) { trans.failed = true; return; }
       camX = 0.5 * CS; camZ = 0.55 * CS; camYaw = 180; camPitch = 0;
       posY = 0; velY = 0; airborne = false;
+      resetGravity();
       trans.loaded = true;
     }, kind === "fall" ? 900 : 1400);
   }
@@ -1132,6 +1247,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (modalOpen || paused || (phase !== "play" && phase !== "ride")) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     if (k === "e") { triggerInteract(); return; }
+    if (k === " ") { e.preventDefault(); if (!e.repeat) jump(); return; }
     keys.add(k);
   });
   window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
@@ -1170,7 +1286,19 @@ import { createWorld, STAIR } from "./three_world.js";
       if (fatigueEl) fatigueEl.style.opacity = fatigueLevel.toFixed(3);
 
       let moved = false;
-      if (moving) {
+      if (gravMode) {
+        // 壁歩き・天井・回転中：接平面の移動と up 沿いの重力（従来の床・階段の判定は使わない）
+        const cur = cellAt();
+        const dist = (wantSprint ? 780 : exhausted ? 330 : 500) * (cur?.water ? 0.82 : 1.0) * dt;
+        const d = updateGravity(dt, f, s, dist);
+        if (d > 0.01) {
+          moved = true;
+          obs.dist += d / 100;
+          const prev = Math.floor(stepPhase / Math.PI);
+          stepPhase += (wantSprint ? 16 : exhausted ? 9.5 : 12) * dt;
+          if (gravGrounded && Math.floor(stepPhase / Math.PI) !== prev) playStep(0.3);
+        }
+      } else if (moving) {
         const len = Math.hypot(f, s), rad = (camYaw * Math.PI) / 180;
         const cur = cellAt();
         const waterMul = cur?.water ? 0.82 : 1.0;     // 足首までの水は少しだけ重い
@@ -1197,12 +1325,11 @@ import { createWorld, STAIR } from "./three_world.js";
       }
       bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
-      updateVertical(dt);
-      updateStairs();
+      if (!gravMode) { updateVertical(dt); updateStairs(); }
       applyCamera();
-      // 床の穴：中心から 45cm 以内に踏み込むと落ちる
+      // 床の穴：中心から 45cm 以内に踏み込むと落ちる（ジャンプで上昇中・重力が回っている間は落ちない）
       const c = cellAt();
-      if (phase === "play" && posY < 30 && c?.props?.includes("floor_hole")
+      if (phase === "play" && !gravMode && posY < 30 && velY >= 0 && c?.props?.includes("floor_hole")
         && Math.hypot(camX - (c.gx + 0.5) * CS, camZ - (c.gz + 0.5) * CS) < 45) startTransition("fall");
       updateEntity(dt);
     }
@@ -1218,7 +1345,11 @@ import { createWorld, STAIR } from "./three_world.js";
   // ?debug=1 のときだけ、検証用に状態を公開する
   if (new URLSearchParams(location.search).has("debug")) window.__liminal = {
     world, cellMap, keys, entity, obs, obsId,
-    teleport(x, z, yaw = camYaw, y = 0) { camX = x; camZ = z; camYaw = yaw; posY = y; velY = 0; airborne = false; applyCamera(); },
+    teleport(x, z, yaw = camYaw, y = 0, pitch = camPitch) { camX = x; camZ = z; camYaw = yaw; posY = y; camPitch = pitch; velY = 0; velUp = 0; airborne = false; applyCamera(); },
+    // 重力の上方向を (x, y, z) へ滑らかに回す（例：(1,0,0) で西の壁に立つ、(0,-1,0) で天井に立つ、(0,1,0) で元に戻る）
+    setGravityUp, resetGravity, jump,
+    gravity: () => ({ mode: gravMode, grounded: gravMode ? gravGrounded : !airborne, velUp, velY,
+      playerUp: playerUp.toArray(), targetUp: targetUp.toArray(), quat: gravityQuat.toArray(), angleDeg: +(playerUp.angleTo(UP0) * 180 / Math.PI).toFixed(2) }),
     state: () => ({ phase, area, paused, modalOpen, bookOpen, sealState, camX, camZ, camYaw, camPitch, stamina, exhausted, eyeDrop, stairRise, posY, airborne,
       basement, indicatorNum, ride: !!ride, interact: activeInteract?.kind || null, interactKey: activeInteractKey,
       prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
