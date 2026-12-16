@@ -103,7 +103,9 @@ import { createWorld, STAIR } from "./three_world.js";
     dogUrl: boot.ctx?.dog?.ok ? `api_visuals.php?u=${encodeURIComponent(boot.ctx.dog.url)}` : "",
   });
   world.setQuality(settings.quality);
-  world.setWeatherFog(boot.ctx?.weather?.sky || "clear");   // 屋外エリアの霧を実際の天気（Open-Meteo）に合わせる
+  // 屋外エリアの霧・駐車場の雨と濡れたアスファルトを実際の天気（Open-Meteo）に合わせる
+  let weatherSky = boot.ctx?.weather?.sky || "clear", weatherWind = +(boot.ctx?.weather?.wind ?? 0);
+  world.setWeather(weatherSky, weatherWind);
   world.setPower(false);     // Level 0 の照明は導入ムービーのスイッチまで消えている
   // 屋内の額縁・掲示板・モニターの写真（5 種の API の共通プール）
   // 一覧が取れなければ（API の全滅・通信エラー）全枠を文字化けにする
@@ -366,7 +368,9 @@ import { createWorld, STAIR } from "./three_world.js";
     const pts = sl.path.map(([x, y, z]) => ({ x: x * 100, y: y * 100, z: z * 100 }));
     const cum = [0];
     for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
-    slideRide = { id: sl.id, pts, cum, total: cum[cum.length - 1], s: 0, v: 300, lat: 0, dark: sl.id === "drop", t0: performance.now() };
+    slideRide = { id: sl.id, pts, cum, total: cum[cum.length - 1], s: 0, v: sl.id === "c1" ? 900 : 300, lat: 0, dark: sl.id === "drop", t0: performance.now() };
+    // 駐車場の C1 風の高架：バンク（カメラを傾ける）・トンネルの始まり。入ったら最後まで降りられない
+    if (sl.id === "c1") { slideRide.bank = sl.bank || []; slideRide.tubeAt = slideRide.cum[sl.tube] ?? slideRide.total; slideRide.c1 = true; slideRide.maxBank = 0; }
     if (slideRide.dark) world.showSlideTube(sl.path.slice(0, sl.tube || sl.path.length));
     slideRide.tubeEnd = sl.tube ? slideRide.cum[sl.tube - 1] : slideRide.total;
     keys.clear();
@@ -381,11 +385,13 @@ import { createWorld, STAIR } from "./three_world.js";
     const a = P[i - 1], b = P[i];
     return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, dx: (b.x - a.x) / seg, dy: (b.y - a.y) / seg, dz: (b.z - a.z) / seg };
   }
+  const _bankAxis = new THREE.Vector3(), _bankQ = new THREE.Quaternion();
   function updateSlide(dt, f, side) {
     const R = slideRide;
     const p0 = slideAt(R.s);
     // 傾き（下りの sin）で加速、摩擦で減速。W/S で ±150cm/s²
-    R.v = Math.min(1300, Math.max(R.dark ? 750 : 350, R.v + (980 * Math.max(-0.2, -p0.dy) - 120 + f * 150) * dt));
+    if (R.c1) R.v = Math.min(2300, Math.max(900, R.v + (980 * Math.max(-0.2, -p0.dy) - 60 + f * 220) * dt));
+    else R.v = Math.min(1300, Math.max(R.dark ? 750 : 350, R.v + (980 * Math.max(-0.2, -p0.dy) - 120 + f * 150) * dt));
     R.s = Math.min(R.total, R.s + R.v * dt);
     R.lat = Math.max(-22, Math.min(22, R.lat + side * 60 * dt - R.lat * 1.5 * dt));
     const p = slideAt(R.s);
@@ -398,9 +404,29 @@ import { createWorld, STAIR } from "./three_world.js";
     camX = p.x + Math.cos(rad) * R.lat;
     camZ = p.z + Math.sin(rad) * R.lat;
     posY = p.y - 10;
-    eyeDrop += (0.85 - eyeDrop) * Math.min(1, dt * 6);    // 座った姿勢
+    if (!R.c1) eyeDrop += (0.85 - eyeDrop) * Math.min(1, dt * 6);    // 座った姿勢
     stepPhase += dt * 4;
     if (R.dark && R.s >= R.tubeEnd) world.hideSlideTube();   // 管を抜けたら外が見える
+    if (R.c1) {
+      // バンク：進行方向のまわりに視界を傾ける（右が下がる向きが正）。トンネルに入ったら暗闇へ落ちて別エリア
+      let i = 1;
+      while (i < R.pts.length - 1 && R.cum[i] < R.s) i++;
+      const t = Math.min(1, Math.max(0, (R.s - R.cum[i - 1]) / ((R.cum[i] - R.cum[i - 1]) || 1)));
+      const b = (R.bank[i - 1] ?? 0) * (1 - t) + (R.bank[i] ?? 0) * t;
+      R.maxBank = Math.max(R.maxBank, Math.abs(b));
+      _bankAxis.set(p.dx, p.dy, p.dz).normalize();
+      _bankQ.setFromAxisAngle(_bankAxis, b * 0.85);
+      world.setGravityQuat(_bankQ);
+      R.inTunnel = R.s >= R.tubeAt;
+      eyeDrop += (0.35 - eyeDrop) * Math.min(1, dt * 4);
+      if (R.s >= R.total - 0.5) {
+        slideRide = null;
+        lastSlide = { id: R.id, at: [p.x, p.y, p.z], t: performance.now(), dur: (performance.now() - R.t0) / 1000, maxBankDeg: +(R.maxBank * 180 / Math.PI).toFixed(1) };
+        eyeDrop = 0;
+        startTransition("fall");
+      }
+      return true;
+    }
     if (R.s >= R.total - 0.5) endSlide(p);
     return true;
   }
@@ -530,12 +556,13 @@ import { createWorld, STAIR } from "./three_world.js";
   let velUp = 0, gravGrounded = false, gravMode = false;
   const gravityOn = () => gravMode;
   const _v = new THREE.Vector3(), _mv = new THREE.Vector3(), _d = new THREE.Quaternion();
-  function setGravityUp(x, y, z) {
+  function setGravityUp(x, y, z, axis = null) {
     const n = new THREE.Vector3(x, y, z);
     if (!(n.lengthSq() > 1e-8) || !Number.isFinite(n.x + n.y + n.z)) return false;
     n.normalize();
-    // 今の目標から新しい目標への最短回転を積む（向きの基準が飛ばない。180° は垂直な軸で回る）
-    _d.setFromUnitVectors(targetUp, n);
+    // 今の目標から新しい目標への最短回転を積む（向きの基準が飛ばない。180° は垂直な軸で回る。axis があればその軸で 180°）
+    if (axis && targetUp.dot(n) < -0.999) _d.setFromAxisAngle(new THREE.Vector3(axis[0], axis[1], axis[2]).normalize(), Math.PI);
+    else _d.setFromUnitVectors(targetUp, n);
     targetQuat.premultiply(_d).normalize();
     targetUp.copy(n);
     if (!gravMode) { gravMode = true; velUp = -velY; velY = 0; gravGrounded = !airborne; }
@@ -608,10 +635,34 @@ import { createWorld, STAIR } from "./three_world.js";
         const c = cellMap.get(`${gx + dx},${gz + dz}`);
         if (!c) continue;
         for (const b of cellBoxes(c)) _boxes.push(b);
-        for (const h of c.hbox || []) if (h.door === undefined || !hospDoorOpen.has(h.door)) _boxes.push(h.b);
+        for (const h of c.hbox || []) if (h.door === undefined || !hospDoorOpen.has(h.door)) _boxes.push(h.b || prepOBB(h));
       }
     }
     return _boxes;
+  }
+  // 回転した箱（駐車場の斜路・傾いたスラブ・車）：中心 o・半分の大きさ h・向き q（cm）。回転行列と外接箱を一度だけ作る
+  function prepOBB(h) {
+    if (h.m) return h;
+    const [x, y, z, w] = h.q;
+    h.m = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+      2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+      2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+    const m = h.m, e = [0, 1, 2].map((r) => Math.abs(m[r * 3]) * h.h[0] + Math.abs(m[r * 3 + 1]) * h.h[1] + Math.abs(m[r * 3 + 2]) * h.h[2]);
+    h.bb = [h.o[0] - e[0], h.o[1] - e[1], h.o[2] - e[2], h.o[0] + e[0], h.o[1] + e[1], h.o[2] + e[2]];
+    return h;
+  }
+  function obbPush(sx, sy, sz, h) {
+    const bb = h.bb;
+    if (sx < bb[0] - GRAV_R || sx > bb[3] + GRAV_R || sy < bb[1] - GRAV_R || sy > bb[4] + GRAV_R || sz < bb[2] - GRAV_R || sz > bb[5] + GRAV_R) return false;
+    const m = h.m, rx = sx - h.o[0], ry = sy - h.o[1], rz = sz - h.o[2];
+    // 局所座標（回転行列の転置）
+    const lx = m[0] * rx + m[3] * ry + m[6] * rz, ly = m[1] * rx + m[4] * ry + m[7] * rz, lz = m[2] * rx + m[5] * ry + m[8] * rz;
+    if (!spherePush(lx, ly, lz, [-h.h[0], -h.h[1], -h.h[2], h.h[0], h.h[1], h.h[2]])) return false;
+    const px = _push[0], py = _push[1], pz = _push[2];
+    _push[0] = m[0] * px + m[1] * py + m[2] * pz;
+    _push[1] = m[3] * px + m[4] * py + m[5] * pz;
+    _push[2] = m[6] * px + m[7] * py + m[8] * pz;
+    return true;
   }
   // 球の中心 (sx, sy, sz) を箱から押し出す量
   const _push = [0, 0, 0];
@@ -632,20 +683,23 @@ import { createWorld, STAIR } from "./three_world.js";
     _push[i >> 1] = (i % 2 ? 1 : -1) * (pen[i] + GRAV_R);
     return true;
   }
-  let gravHits = 0;
+  let gravHits = 0, groundBest = 0, airT = 0, safetyResets = 0;
+  const groundN = new THREE.Vector3(0, 1, 0);   // 最後に立った面の法線（斜面でずり落ちないよう、接地中の重力はこの向きに掛ける）
   function collideGravity() {
     const boxes = gravBoxes();
     let grounded = false, head = false;
+    // 駐車場：体の向きは回転の途中でも新しい上方向（縁を回り込んだ先で、体がスラブの中に残らない）。視界だけがなめらかに回る
+    const U = area === "parking" ? targetUp : playerUp;
     for (let it = 0; it < 2; it++) {
       for (const k of [GRAV_R, HEAD_H * 0.5, HEAD_H - GRAV_R]) {
         for (const b of boxes) {
-          const sx = camX + playerUp.x * k, sy = posY + playerUp.y * k, sz = camZ + playerUp.z * k;
-          if (!spherePush(sx, sy, sz, b)) continue;
+          const sx = camX + U.x * k, sy = posY + U.y * k, sz = camZ + U.z * k;
+          if (!(b.m ? obbPush(sx, sy, sz, b) : spherePush(sx, sy, sz, b))) continue;
           camX += _push[0]; posY += _push[1]; camZ += _push[2];
           gravHits++;
           const len = Math.hypot(_push[0], _push[1], _push[2]) || 1;
-          const along = (_push[0] * playerUp.x + _push[1] * playerUp.y + _push[2] * playerUp.z) / len;
-          if (along > 0.5) grounded = true;
+          const along = (_push[0] * U.x + _push[1] * U.y + _push[2] * U.z) / len;
+          if (along > 0.5) { grounded = true; if (along > groundBest) { groundBest = along; groundN.set(_push[0] / len, _push[1] / len, _push[2] / len); } }
           else if (along < -0.5) head = true;
         }
       }
@@ -654,6 +708,7 @@ import { createWorld, STAIR } from "./three_world.js";
   }
   // 普通の重力の判定（updateVertical / canStand）へ戻ってよい場所か。病院の 3F・3F だけのマス・壁のくぼみの中は回転重力の判定のまま
   function classicOK() {
+    if (area === "parking") return false;    // 駐車場は常に回転重力の判定（スラブ・斜路・車が 3D の箱）
     if (area !== "hospital") return true;
     const c = cellAt();
     if (!c || c.hv || posY > FLOOR_H + 60) return false;
@@ -666,19 +721,35 @@ import { createWorld, STAIR } from "./three_world.js";
     world.setGravityQuat(gravityQuat);
     // 前後左右は playerUp に直交する接平面（体の基底の XZ 面）で、重力とジャンプは playerUp 沿い
     const rad = (camYaw * Math.PI) / 180, len = Math.hypot(f, s) || 1;
+    // 駐車場：歩く向きも回転後の基底（縁を回り込んだ直後に W を押し続けても、縁の外へ歩き出さない）
     _mv.set(Math.sin(rad) * f / len + Math.cos(rad) * s / len, 0, -Math.cos(rad) * f / len + Math.sin(rad) * s / len)
-      .multiplyScalar(f || s ? dist : 0).applyQuaternion(gravityQuat);
+      .multiplyScalar(f || s ? dist : 0).applyQuaternion(area === "parking" ? targetQuat : gravityQuat);
     velUp = Math.max(-1000, velUp - GRAVITY * dt);
-    _v.copy(playerUp).multiplyScalar(velUp * dt).add(_mv);
+    // 駐車場：斜路の上に立っている間は、重力を立っている面の法線の向きに掛ける（斜面をずり落ちない）
+    const pk = area === "parking", wasGrounded = gravGrounded;
+    // 駐車場：重力は回転の途中でも新しい向き（targetUp）に掛ける（縁を回り込んだ直後に横へ流されない）
+    if (pk && wasGrounded && velUp <= 0 && groundN.dot(targetUp) > 0.7) _v.copy(groundN).multiplyScalar(velUp * dt).add(_mv);
+    else _v.copy(pk ? targetUp : playerUp).multiplyScalar(velUp * dt).add(_mv);
     const x0 = camX, y0 = posY, z0 = camZ;
     const n = Math.min(10, Math.max(1, Math.ceil(_v.length() / 15)));
     let grounded = false, head = false;
+    groundBest = 0;
     for (let i = 0; i < n; i++) {
       camX += _v.x / n; posY += _v.y / n; camZ += _v.z / n;
       const r = collideGravity();
       grounded ||= r.grounded; head ||= r.head;
     }
+    // 下り坂・段の縁：直前まで立っていて、ジャンプ中でなければ 24cm まで足元へ吸い付ける（離れなければ元に戻す）
+    if (pk && wasGrounded && !grounded && velUp <= 0) {
+      const sx = camX, sy = posY, sz = camZ;
+      for (let i = 0; i < 3 && !grounded; i++) {
+        camX -= targetUp.x * 8; posY -= targetUp.y * 8; camZ -= targetUp.z * 8;
+        grounded = collideGravity().grounded;
+      }
+      if (!grounded) { camX = sx; posY = sy; camZ = sz; }
+    }
     gravGrounded = grounded;
+    if (!grounded) airT += dt; else airT = 0;
     if (grounded && velUp < 0) velUp = 0;      // 着地
     if (head && velUp > 0) velUp = 0;          // 頭を打った
     // 普通の重力に戻り切り、従来の判定で扱える場所なら、残った yaw の回りを視点の向きへ移して従来の判定へ戻す
@@ -715,9 +786,19 @@ import { createWorld, STAIR } from "./three_world.js";
           if (z.from[0] * targetUp.x + z.from[1] * targetUp.y + z.from[2] * targetUp.z < 0.999) continue;
           if (!inBox(z.b, camX, posY, camZ)) continue;
           if (z.move && !(ml > 0.01 && (mx * z.move[0] + my * z.move[1] + mz * z.move[2]) / ml > 0.5)) continue;
+          // 駐車場の C1 風の高架：入ったら一方通行の滑走（戻れない）
+          if (z.act === "c1") { startSlide(z.slide); zoneFired++; lastZone = { b: z.b, act: "c1", t: performance.now() }; return; }
           if (z.snapZ !== undefined) camZ = z.snapZ;
-          setGravityUp(z.up[0], z.up[1], z.up[2]);
+          // pos：縁を回り込んだ先（スロープの裏・表、スラブの上）へ足を移す。axis：180° の反転をその軸（縁の向き）で回す
+          if (z.pos) {
+            if (z.pos[0] !== null) camX = z.pos[0];
+            if (z.pos[1] !== null) posY = z.pos[1];
+            if (z.pos[2] !== null) camZ = z.pos[2];
+            velUp = 0;
+          }
+          setGravityUp(z.up[0], z.up[1], z.up[2], z.axis);
           zoneFired++;
+          airT = 0;
           lastZone = { b: z.b, up: z.up, t: performance.now() };
           return;
         }
@@ -736,6 +817,7 @@ import { createWorld, STAIR } from "./three_world.js";
     world.setFloorView(posY > FLOOR_H / 2 ? 1 : 0, posY < FLOOR_H - 30 || near, posY > 30 || near);
   }
 
+  let lastCover = null, weatherAudioArea = "";
   // ---- カメラ・周囲の判定 ----
   function applyCamera() {
     const bobV = settings.bob ? Math.sin(stepPhase) * 3.5 * bobAmp : 0;
@@ -753,6 +835,8 @@ import { createWorld, STAIR } from "./three_world.js";
       world.setBiome(cell);
       // スイッチ前の Level 0 は蛍光灯の唸りもない
       if (phase !== "intro") setHum(cell.silent || (area === "lobby" && !levelPowered) ? 0 : HUM[cell.biome] ?? HUM[area] ?? 0.5);
+      if (cell.cover && cell.cover !== lastCover) { lastCover = cell.cover; world.setRainCover(cell.cover); }
+      if (cell.area !== weatherAudioArea) { weatherAudioArea = cell.area; updateWeatherAudio(); }
     }
     // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
     if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
@@ -780,6 +864,17 @@ import { createWorld, STAIR } from "./three_world.js";
       if (sl && Math.hypot(sl.at[0] * 100 - camX, sl.at[2] * 100 - camZ) < 160) {
         activeInteract = sl.id === "drop" ? SLIDE_DROP : SLIDE_CURVE;
         activeInteractKey = `${sc.gx},${sc.gz}`;
+      }
+    }
+    // 駐車場：屋上のエレベーターなど（3D の距離 2.4m 以内）
+    if (!activeInteract && area === "parking" && !slideRide) {
+      const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+      let bd = 240;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        for (const p of cellMap.get(`${gx + dx},${gz + dz}`)?.pi || []) {
+          const d = Math.hypot(p.p[0] - camX, p.p[1] - (posY + 120), p.p[2] - camZ);
+          if (d < bd) { bd = d; activeInteract = p; activeInteractKey = `pi${p.kind}`; }
+        }
       }
     }
     // 歪な病院：扉の廊下の床（元の壁）の扉。視線の先 2.3m 以内の閉じた扉
@@ -993,7 +1088,8 @@ import { createWorld, STAIR } from "./three_world.js";
     if (trans || phase !== "play") return;
     phase = kind === "fall" ? "fall" : "caught";
     keys.clear();
-    if (kind === "fall") { obs.falls++; playFall(); } else { obs.contacts++; playCaught(); }
+    // lift：駐車場の屋上のエレベーター（扉が閉まり、▲ のまま降りて別エリアへ）
+    if (kind === "fall") { obs.falls++; playFall(); } else if (kind === "lift") { obs.rides++; playDing(); playMotor(2.2); } else { obs.contacts++; playCaught(); }
     trans = { kind, t0: performance.now(), next: pickArea(), loaded: false, failed: false };
     hideEntity();
     if (blackout) {
@@ -1256,6 +1352,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "steel_door") { if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); } return; }
     if (it.kind === "elevator") { callElevator(it); return; }
     if (it.kind === "slide") { startSlide(cellMap.get(key)?.slide); return; }
+    if (it.kind === "roof_lift") { if (phase === "play") { world.pressElevator(); startTransition("lift"); } return; }
     if (it.kind === "hdoor") { hospDoorOpen.add(it.i); world.openHDoor(it.i); playDoor(true); return; }
     if (it.kind === "elev_wing") { world.pressElevator(); flashPrompt("……ランプは点いたが、何も来ない"); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
@@ -1494,6 +1591,33 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     setHum(phase === "intro" ? 0.03 : 0.35);
   }
+  // 雨（帯域のノイズ）と風（低域のノイズを揺らす）：駐車場で、天気が rain / storm のとき（風は風速に応じて）
+  let rainGain = null, windGain = null, windLfo = null;
+  function updateWeatherAudio() {
+    const out = area === "parking" && phase !== "intro";
+    const rainL = out ? ({ rain: 0.05, storm: 0.09 }[weatherSky] || 0) : 0;
+    const windL = out ? Math.min(0.06, 0.008 + weatherWind * 0.0018) : 0;
+    weatherAudio = { rain: rainL, wind: +windL.toFixed(4), ctx: !!audioCtx };
+    if (!audioCtx) return;
+    if (!rainGain) {
+      const mk = (type, freq, q) => {
+        const n = noise(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+        n.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.value = 0;
+        n.connect(f); f.connect(g); g.connect(master); n.start();
+        return { g, f };
+      };
+      rainGain = mk("bandpass", 2600, 0.5).g;
+      const w = mk("lowpass", 380, 0.7);
+      windGain = w.g;
+      windLfo = audioCtx.createOscillator();
+      const lg = audioCtx.createGain();
+      windLfo.frequency.value = 0.13; lg.gain.value = 160;
+      windLfo.connect(lg); lg.connect(w.f.frequency); windLfo.start();
+    }
+    rainGain.gain.setTargetAtTime(rainL, audioCtx.currentTime, 0.8);
+    windGain.gain.setTargetAtTime(windL, audioCtx.currentTime, 0.8);
+  }
+  let weatherAudio = { rain: 0, wind: 0 };
   function setHum(level) {
     if (!humGain || level === humLevel) return;
     humLevel = level;
@@ -1676,6 +1800,17 @@ import { createWorld, STAIR } from "./three_world.js";
       bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
       if (!gravMode && !slideRide) { updateVertical(dt); updateStairs(); }
+      if (area === "parking" && phase === "play" && !slideRide) {
+        if (!gravMode) setGravityUp(0, 1, 0);
+        // 横倒しのスラブ・スロープの裏から外れて宙に浮いたまま（0.7 秒）なら、普通の重力へ戻して下の階・地面へ落とす
+        if (targetUp.y < 0.999 && airT > 0.7 && performance.now() - (lastZone?.t || 0) > 1500) {
+          const rad = (camYaw * Math.PI) / 180;
+          setGravityUp(0, 1, 0, [Math.cos(rad), 0, Math.sin(rad)]);
+          airT = 0;
+          safetyResets++;
+        }
+        checkHospZones(_mv.x, _mv.y, _mv.z);
+      }
       if (area === "hospital" && phase === "play") {
         // 3F・3F だけのマスは従来の判定（1F・2F の床しか知らない）では扱えないので、回転重力の判定（上は +Y のまま）へ移す
         if (!gravMode && (posY > FLOOR_H + 60 || cellAt()?.hv)) setGravityUp(0, 1, 0);
@@ -1729,6 +1864,18 @@ import { createWorld, STAIR } from "./three_world.js";
     slide: () => ({ ride: slideRide ? { id: slideRide.id, s: Math.round(slideRide.s), total: Math.round(slideRide.total), v: Math.round(slideRide.v) } : null, last: lastSlide }),
     startSlide: (key) => startSlide(cellMap.get(key)?.slide),
     ripples: () => ({ drips, entityRipples }),
+    // 駐車場：天気の上書き（検証用）・描いた車や信号機・雨・環境音の状態
+    setWeather(sky, wind = weatherWind) { weatherSky = sky; weatherWind = wind; world.setWeather(sky, wind); updateWeatherAudio(); return weatherAudio; },
+    park: () => ({ ...world.parkInfo(), weather: { sky: weatherSky, wind: weatherWind, source: boot.ctx?.weather?.source || "", audio: weatherAudio },
+      safetyResets, zoneFired, lastZone, targetUp: targetUp.toArray().map((v) => +v.toFixed(3)), airT: +airT.toFixed(2), embed: (() => {
+        // 体の 3 球がどこかの箱に 3cm を超えてめり込んでいる数（壁・床・天井・車・斜路）
+        let n = 0;
+        for (const b of gravBoxes()) for (const k of [GRAV_R, HEAD_H * 0.5, HEAD_H - GRAV_R]) {
+          const sx = camX + targetUp.x * k, sy = posY + targetUp.y * k, sz = camZ + targetUp.z * k;
+          if ((b.m ? obbPush(sx, sy, sz, b) : spherePush(sx, sy, sz, b)) && Math.hypot(_push[0], _push[1], _push[2]) > 3) n++;
+        }
+        return n;
+      })(), groundN: groundN.toArray().map((v) => +v.toFixed(3)), slide: slideRide ? { s: Math.round(slideRide.s), total: Math.round(slideRide.total), v: Math.round(slideRide.v), tunnel: !!slideRide.inTunnel } : null }),
     // 病院：重力ゾーンの発火数・最後のゾーン・当たり判定の押し出し回数・開けた扉
     hosp: () => ({ zoneFired, lastZone, gravHits, doorsOpen: [...hospDoorOpen], boxesNear: gravBoxes().length, classicOK: classicOK() }),
   };

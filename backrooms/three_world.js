@@ -89,7 +89,7 @@ const BIOMES = {
   cab:       { floor: 0x2b2b2b, wall: 0xc9ccd0, ceil: 0xb9bcbf, light: 0xf4f1e6, fog: 0x5e5749, hemi: 0.5, tex: "cab" },
   // スタートの地下倉庫（閉店後のスーパー）：コンクリート・ブロック壁・冷たい蛍光灯
   warehouse: { floor: 0x8d8b86, wall: 0xa7a59f, ceil: 0x4a4945, light: 0xdfe7ea, fog: 0x17191a },
-  parking:   { hemiSky: 0x2a3040, hemiGround: 0x3a2a1a, floor: 0x77787b, wall: 0x6b6f75, ceil: 0x1f2937, light: 0xffa24a, fog: 0x1a1410, outdoor: true, hemi: 0.2, tex: "parking", sky: [0x020308, 0x2a1d12], fogFar: 42 },
+  parking:   { hemiSky: 0x2a3040, hemiGround: 0x3a2a1a, floor: 0x77787b, wall: 0x8a8c90, ceil: 0x1f2937, light: 0xffa24a, fog: 0x1a1410, outdoor: true, hemi: 0.34, tex: "parking", sky: [0x020308, 0x2a1d12], fogNear: 14, fogFar: 78 },
   dreamcore: { hemiSky: 0xd6ebff, hemiGround: 0x7fae5a, floor: 0x8fd16a, wall: 0xf4f6f8, ceil: 0xe2e8f0, light: 0xffffff, fog: 0xd4eaf8, outdoor: true, hemi: 1.45, tex: "dreamcore", sky: [0x2f7be0, 0xd6ecfb], clouds: true, fogNear: 16, fogFar: 42 },
 };
 
@@ -487,6 +487,7 @@ const FD = {
   desk: [1.2, 0.7, 0.72], chair: [0.44, 0.5, 0.82], chair_wood: [0.44, 0.5, 0.86], sofa: [1.9, 0.85, 0.85],
   cabinet: [0.9, 0.45, 1.8], bed: [1.0, 2.0, 0.6], plant: [0.55, 0.55, 1.2], shelf: [2.6, 0.6, 2.4],
   cbox: [0.5, 0.4, 0.36], pallet: [1.2, 1.0, 0.14],
+  car_sedan: [1.76, 4.4, 1.45], car_dented: [1.76, 4.34, 1.44], car_van: [1.76, 4.5, 1.9],
 };
 // 各種類の GLB 候補（assets/models/ にあるものを順に試し、無ければ PROC の家具）
 const FURN_SRC = {
@@ -501,6 +502,10 @@ const FURN_SRC = {
   shelf: { urls: [], max: 160, proc: "shelf" },
   cbox: { urls: [], max: 64, proc: "cbox" },
   pallet: { urls: [], max: 8, proc: "pallet" },
+  // 駐車場の車（鏡の向こうの分も含む）。ボディ（car_body）だけインスタンスごとの色を掛ける
+  car_sedan: { urls: ["car_sedan.glb"], max: 200, proc: "cbox", tint: "car_body" },
+  car_dented: { urls: ["car_dented.glb"], max: 120, proc: "cbox", tint: "car_body" },
+  car_van: { urls: ["car_van.glb"], max: 120, proc: "cbox", tint: "car_body" },
 };
 const MODEL_BASE = "assets/models/";
 
@@ -1244,6 +1249,140 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     closet: new THREE.MeshBasicMaterial({ color: 0x5f6664 }) };
   const hospDoorMat = new THREE.MeshStandardMaterial({ color: 0xe9ece8, roughness: 0.55 });
   const recepMat = new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.6 });
+  // ---- 駐車場の材質・信号機・高架・偽の鏡のガラス・雨 ----
+  const pkCellStats = new Map();     // セル → 描いた車・鏡の車・ガラス・信号機の数（検証用）
+  const pkPillarMat = new THREE.MeshStandardMaterial({ color: 0x9a9892, roughness: 0.92, vertexColors: true });
+  pkPillarMat.map = concreteTex(4); pkPillarMat.userData.tile = 2.0;
+  const pkPaintMat = new THREE.MeshStandardMaterial({ color: 0xd9d6cc, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const pkYellowMat = new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const pkRailMat = new THREE.MeshStandardMaterial({ color: 0xb8bcbf, roughness: 0.35, metalness: 0.7 });
+  const pkSignalBody = new THREE.MeshStandardMaterial({ color: 0x2c2f33, roughness: 0.6 });
+  const pkSignalMats = {
+    g: new THREE.MeshStandardMaterial({ color: 0x0a1a14, emissive: 0x2dffb0, emissiveIntensity: 0.05 }),
+    y: new THREE.MeshStandardMaterial({ color: 0x1a160a, emissive: 0xffb020, emissiveIntensity: 0.05 }),
+    r: new THREE.MeshStandardMaterial({ color: 0x1a0a0a, emissive: 0xff2a1a, emissiveIntensity: 0.05 }),
+  };
+  let signalState = "g";
+  const pkSignRed = new THREE.MeshStandardMaterial({ color: 0xb3201c, roughness: 0.5 });
+  const pkSignBlue = new THREE.MeshStandardMaterial({ color: 0x1d4f9a, roughness: 0.5 });
+  const pkTunnelMat = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.95, side: THREE.DoubleSide });
+  const hwRoadMat = new THREE.MeshStandardMaterial({ color: 0x2f3033, roughness: 0.85, side: THREE.DoubleSide });
+  const hwLineMat = new THREE.MeshStandardMaterial({ color: 0xd8d4c8, roughness: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const hwWallMat = new THREE.MeshStandardMaterial({ color: 0x8b8a84, roughness: 0.9, side: THREE.DoubleSide });
+  const hwPanelMat = new THREE.MeshStandardMaterial({ color: 0x9fbcc4, roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false });
+  const hwLampMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff9a40, emissiveIntensity: 1.2 });
+  const hwSign = (lines) => new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveIntensity: 0.55, emissiveMap: textTex(512, 176, (g, w, h) => {
+    g.fillStyle = "#13663a"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "#e8efe8"; g.lineWidth = 5; g.strokeRect(8, 8, w - 16, h - 16);
+    g.fillStyle = "#f2f5f2"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = "bold 54px sans-serif"; g.fillText(lines[0], w / 2, h * 0.36);
+    g.font = "bold 34px sans-serif"; g.fillText(lines[1], w / 2, h * 0.74);
+  }) });
+  // 屋上のエレベーターの階数表示（R ▼）。ほかのエリアのエレベーターの表示とは別
+  const pkRoofIndMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveIntensity: 0.9,
+    emissiveMap: textTex(128, 64, (g, w, h) => {
+      g.fillStyle = "#0b0a08"; g.fillRect(0, 0, w, h);
+      g.fillStyle = "#ffb347"; g.font = "bold 40px monospace"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText("R", w / 2 + 14, h / 2 + 2);
+      g.beginPath(); g.moveTo(14, 20); g.lineTo(30, 46); g.lineTo(46, 20); g.closePath(); g.fill();
+    }) });
+  const pkHwSignMats = { entry: hwSign(["C1 都心環状線", "入口 → 戻れません"]), loop: hwSign(["環状線 内回り", "出口 なし  NO EXIT"]), tunnel: hwSign(["トンネル", "この先 地下"]) };
+  // 偽の鏡：半透明の暗いガラスに雨の筋（奥の鏡写しの地形が透けて見える。プレイヤーは描かないので映らない）
+  const rainGlassTex = (() => {
+    const cv = document.createElement("canvas");
+    cv.width = 256; cv.height = 512;
+    const g = cv.getContext("2d");
+    g.fillStyle = "rgba(150,170,185,0.16)"; g.fillRect(0, 0, 256, 512);
+    let s = 11;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 70; i++) {
+      const x = rnd() * 256, y0 = rnd() * 512, len = 40 + rnd() * 260, wv = 0.6 + rnd() * 1.6;
+      g.strokeStyle = `rgba(215,228,240,${0.12 + rnd() * 0.25})`; g.lineWidth = wv;
+      g.beginPath(); g.moveTo(x, y0);
+      for (let t = 0; t < len; t += 12) g.lineTo(x + Math.sin((y0 + t) * 0.03) * 0.8, y0 + t);
+      g.stroke();
+      g.fillStyle = `rgba(225,235,245,${0.25 + rnd() * 0.3})`;
+      g.beginPath(); g.arc(x, y0 + len, wv * 1.6, 0, Math.PI * 2); g.fill();
+    }
+    for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(220,232,242,${0.1 + rnd() * 0.25})`; g.fillRect(rnd() * 256, rnd() * 512, 1.5, 2); }
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  })();
+  const pkGlassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: rainGlassTex, transparent: true, roughness: 0.08, metalness: 0.4, depthWrite: false, side: THREE.DoubleSide });
+  pkGlassMat.userData.tile = 4.0;
+  // 高架の道路（左右の高欄・半透明の遮音壁・車線の破線）。地下の区間は暗いトンネルの管で包む
+  function buildHighway(group, hw, lights, addLight) {
+    const pts = hw.pts.map((p) => new THREE.Vector3(p[0] * PX, p[1] * PX, p[2] * PX));
+    const n = pts.length;
+    const T = new THREE.Vector3(), S0 = new THREE.Vector3(), U0 = new THREE.Vector3(), S = new THREE.Vector3(), U = new THREE.Vector3();
+    const frames = [];
+    for (let i = 0; i < n; i++) {
+      T.subVectors(pts[Math.min(n - 1, i + 1)], pts[Math.max(0, i - 1)]).normalize();
+      S0.crossVectors(T, _sUp);
+      if (S0.lengthSq() < 1e-6) S0.set(1, 0, 0);
+      S0.normalize();
+      U0.crossVectors(S0, T).normalize();
+      const b = hw.bank[i] || 0;
+      S.copy(S0).multiplyScalar(Math.cos(b)).addScaledVector(U0, -Math.sin(b));
+      U.crossVectors(S, T).normalize();
+      frames.push({ P: pts[i], S: S.clone(), U: U.clone(), under: hw.i0 + i >= hw.tube });
+    }
+    const HW = 3.6;
+    const strip = (mat, f, from = 0, to = n - 1) => {
+      const pos = [], uv = [], idx = [];
+      let len = 0;
+      for (let i = from; i <= to; i++) {
+        if (i > from) len += frames[i].P.distanceTo(frames[i - 1].P);
+        const [a, b] = f(frames[i]);
+        pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        uv.push(0, len / 4, 1, len / 4);
+      }
+      for (let i = 0; i < to - from; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+      if (to - from < 1) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData.keepUV = true;
+      group.add(mesh);
+    };
+    const at = (F, u, v) => F.P.clone().addScaledVector(F.S, u).addScaledVector(F.U, v);
+    strip(hwRoadMat, (F) => [at(F, -HW, 0.02), at(F, HW, 0.02)]);
+    strip(hwWallMat, (F) => [at(F, -HW, -0.9), at(F, HW, -0.9)]);
+    for (const sd of [-1, 1]) {
+      strip(hwWallMat, (F) => [at(F, sd * HW, -0.9), at(F, sd * HW, 1.1)]);
+      strip(hwWallMat, (F) => [at(F, sd * (HW + 0.3), -0.9), at(F, sd * (HW + 0.3), 1.1)]);
+      strip(hwWallMat, (F) => [at(F, sd * HW, 1.1), at(F, sd * (HW + 0.3), 1.1)]);
+      // 遮音壁（地上の区間だけ）
+      let a = -1;
+      for (let i = 0; i <= n; i++) {
+        const on = i < n && !frames[i].under;
+        if (on && a < 0) a = i;
+        if (!on && a >= 0) { strip(hwPanelMat, (F) => [at(F, sd * (HW + 0.15), 1.1), at(F, sd * (HW + 0.15), 3.3)], a, i - 1); a = -1; }
+      }
+      // 車線の破線（中央から ±1.2m）
+      for (let i = 0; i < n - 1; i += 2) strip(hwLineMat, (F) => [at(F, sd * 1.2 - 0.07, 0.035), at(F, sd * 1.2 + 0.07, 0.035)], i, i + 1);
+    }
+    // 地下の区間：暗い管と、まばらな橙の灯
+    const t0 = Math.max(0, hw.tube - hw.i0 - 1);
+    if (t0 < n - 1) {
+      const sl = hw.pts.slice(t0).map((p) => [p[0] * PX, p[1] * PX, p[2] * PX]);
+      if (sl.length >= 2) {
+        const { geo } = slideGeometry(sl, 4.4, true);
+        const tube = new THREE.Mesh(geo, pkTunnelMat);
+        tube.userData.keepUV = true;
+        group.add(tube);
+        for (let i = t0; i < n; i += 4) {
+          const F = frames[i], q = at(F, 0, 8.0);
+          addBox(group, hwLampMat, 0.5, 0.06, 0.18, q.x, q.y, q.z);
+        }
+      }
+    }
+  }
   // 壁掛けの絵・窓：壁から少し浮かせ、さらに polygonOffset で手前に描いて Z-fighting を防ぐ
   const decalOpts = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
   // 額縁絵画：ART_SLOTS 枚分のマテリアル。一覧が届くまで（または全滅時）は肖像風の手描きの絵
@@ -1642,6 +1781,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   // assets/models/ にある GLB（index.php が一覧を渡す）を FURN_SRC の順に試し、無ければローポリの手続き家具（PROC）を
   // 同じ仕組みで描く。台数が増えても draw call は種類ごとの部品数のまま。アンカー（Group）は位置・向き・拡縮だけを持つ
   const _vm = new THREE.Matrix4();
+  const _tintC = new THREE.Color();
   const gltfLoader = new GLTFLoader();
   const hasModel = (f) => !models || models.includes(f);
   function makeInstancer(label, src) {
@@ -1653,9 +1793,13 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       if (!parts) return;
       const n = Math.min(anchors.length, max);
       for (const p of parts) {
-        for (let i = 0; i < n; i++) p.inst.setMatrixAt(i, _vm.multiplyMatrices(anchors[i].matrixWorld, p.local));
+        for (let i = 0; i < n; i++) {
+          p.inst.setMatrixAt(i, _vm.multiplyMatrices(anchors[i].matrixWorld, p.local));
+          if (p.tint) p.inst.setColorAt(i, _tintC.setHex(anchors[i].userData.tint ?? 0xffffff));
+        }
         p.inst.count = n;
         p.inst.instanceMatrix.needsUpdate = true;
+        if (p.tint && p.inst.instanceColor) p.inst.instanceColor.needsUpdate = true;
       }
     };
     const use = (root, from) => {
@@ -1663,13 +1807,16 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       const list = [];
       root.traverse((o) => {
         if (!o.isMesh) return;
-        const inst = new THREE.InstancedMesh(o.geometry, addHeightFog(o.material), max);
+        const tint = !!src.tint && o.material.name === src.tint;
+        const mat = tint ? o.material.clone() : o.material;
+        if (tint) mat.color.setHex(0xffffff);
+        const inst = new THREE.InstancedMesh(o.geometry, addHeightFog(mat), max);
         inst.count = 0;
         inst.frustumCulled = false; // インスタンスが散らばるので境界球での判定はしない
         if (o.material.transparent) inst.renderOrder = 2;
         inst.name = `${label}:${o.material.name || "part"}`;
         scene.add(inst);
-        list.push({ inst, local: o.matrixWorld.clone() });
+        list.push({ inst, local: o.matrixWorld.clone(), tint });
       });
       parts = list;
       source = from;
@@ -1689,6 +1836,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       remove(anchor) { const i = anchors.indexOf(anchor); if (i >= 0) anchors.splice(i, 1); write(); },
       count: () => anchors.length,
       source: () => source,
+      setVisible(v) { for (const p of parts || []) p.inst.visible = v; },
     };
   }
   const instancers = Object.fromEntries(Object.entries(FURN_SRC).map(([k, s]) => [k, makeInstancer(k, s)]));
@@ -1887,6 +2035,71 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     hdoorOpen.add(i);
     const d = hdoorsMounted.get(i);
     if (d) d.target = d.openAngle;
+  }
+  // 信号機：青 4.5 秒 → 黄 1.5 秒 → 赤 4 秒（すべての信号機で同じ）
+  function animateSignals(now) {
+    const t = (now / 1000) % 10;
+    signalState = t < 4.5 ? "g" : t < 6 ? "y" : "r";
+    for (const k of ["g", "y", "r"]) pkSignalMats[k].emissiveIntensity = k === signalState ? 3.2 : 0.05;
+  }
+  // ---- 雨（Open-Meteo の rain / storm）：カメラの周りの線分。立体駐車場の屋根の下には降らせない ----
+  const RAIN_N = 2600, RAIN_R = 16, RAIN_H = 22;
+  const rainPos = new Float32Array(RAIN_N * 6);
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute("position", new THREE.BufferAttribute(rainPos, 3));
+  const rainMat = new THREE.LineBasicMaterial({ color: 0x9aa8b8, transparent: true, opacity: 0.38, depthWrite: false });
+  const rain = new THREE.LineSegments(rainGeo, rainMat);
+  rain.frustumCulled = false;
+  rain.visible = false;
+  scene.add(rain);
+  const rainSeed = new Float32Array(RAIN_N * 3);
+  for (let i = 0; i < RAIN_N; i++) { rainSeed[i * 3] = Math.random(); rainSeed[i * 3 + 1] = Math.random(); rainSeed[i * 3 + 2] = Math.random(); }
+  let rainLevel = 0, rainWind = 0, rainCover = [], rainT = 0, rainShown = 0, wetOn = false;
+  const WEATHER_RAIN = { clear: 0, cloudy: 0, fog: 0, rain: 1, storm: 1.6 };
+  function setWeather(sky, wind = 0) {
+    setWeatherFog(sky);
+    rainLevel = WEATHER_RAIN[sky] ?? 0;
+    rainWind = Math.min(1, wind / 30);
+    applyWet();
+  }
+  // 濡れたアスファルト：駐車場の床だけ、雨のときに暗く・つややかに（街灯の映り込み）
+  function applyWet() {
+    const on = rainLevel > 0;
+    const f = matsFor("parking").floor;
+    if (!f.userData.dry) f.userData.dry = { r: f.roughness, m: f.metalness, c: f.color.getHex() };
+    const d = f.userData.dry;
+    f.roughness = on ? 0.3 : d.r;
+    f.metalness = on ? 0.1 : d.m;
+    f.color.setHex(d.c);
+    if (on) f.color.multiplyScalar(0.72);
+    wetOn = on;
+  }
+  function setRainCover(rects) { rainCover = rects || []; }
+  function animateRain(dt) {
+    const on = rainLevel > 0 && currentBiome === "parking";
+    rain.visible = on;
+    if (!on) { rainShown = 0; return; }
+    rainT += dt;
+    const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+    const n = Math.floor(RAIN_N * Math.min(1, 0.55 + rainLevel * 0.3));
+    const fall = 9 + rainLevel * 3, len = 0.5 + rainLevel * 0.25, wx = rainWind * 2.2;
+    let shown = 0;
+    for (let i = 0; i < RAIN_N; i++) {
+      const o = i * 6;
+      if (i >= n) { rainPos.fill(0, o, o + 6); rainPos[o + 1] = rainPos[o + 4] = -999; continue; }
+      const sx = rainSeed[i * 3], sy = rainSeed[i * 3 + 1], sz = rainSeed[i * 3 + 2];
+      const x = cx + (((sx * 2 * RAIN_R - (cx % (2 * RAIN_R))) % (2 * RAIN_R)) + 2 * RAIN_R) % (2 * RAIN_R) - RAIN_R;
+      const z = cz + (((sz * 2 * RAIN_R - (cz % (2 * RAIN_R))) % (2 * RAIN_R)) + 2 * RAIN_R) % (2 * RAIN_R) - RAIN_R;
+      const y = cy - RAIN_H / 2 + ((((sy * RAIN_H - rainT * fall) % RAIN_H) + RAIN_H) % RAIN_H);
+      let hide = y < -0.2;
+      for (const r of rainCover) if (!hide && x > r[0] * PX && x < r[2] * PX && z > r[1] * PX && z < r[3] * PX && y < r[4] * PX) hide = true;
+      if (hide) { rainPos[o + 1] = rainPos[o + 4] = -999; continue; }
+      rainPos[o] = x; rainPos[o + 1] = y; rainPos[o + 2] = z;
+      rainPos[o + 3] = x - wx * len * 0.12; rainPos[o + 4] = y + len; rainPos[o + 5] = z;
+      shown++;
+    }
+    rainShown = shown;
+    rainGeo.attributes.position.needsUpdate = true;
   }
   function animateHDoors(dt) {
     for (const d of hdoorsMounted.values()) {
@@ -2283,6 +2496,150 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       sol.push({ cx: x, cz: z, hx: CHAIR_HALF, hz: CHAIR_HALF });
     };
 
+    // ---- 駐車場：サーバーが cm で渡す箱・回転した箱・車・道具・高架（hr）。mir は外周の偽の鏡の向こう（当たり判定・実ライトなし） ----
+    const parkItems = () => {
+      const st = { cars: 0, mirrorCars: 0, how: {}, glass: 0, signals: 0, full: 0 };
+      pkCellStats.set(`${c.gx},${c.gz}`, st);
+      const PM = { conc: m.wall, pillar: pkPillarMat, asph: m.floor, paint: pkPaintMat, yellow: pkYellowMat, rail: pkRailMat };
+      const P = (a) => new THREE.Vector3(a[0] * PX, a[1] * PX, a[2] * PX);
+      const Q = (a) => new THREE.Quaternion(a[0], a[1], a[2], a[3]);
+      for (const it of c.hr || []) {
+        if (it.t === "box") {
+          const [a0, a1, a2, b0, b1, b2] = it.b.map((v) => v * PX);
+          addBox(group, PM[it.m] || m.wall, b0 - a0, b1 - a1, b2 - a2, (a0 + b0) / 2, (a1 + b1) / 2, (a2 + b2) / 2);
+          if (!it.mir && it.m === "pillar" && a1 < 0.05) addShadow(group, b0 - a0 + 0.35, b2 - a2 + 0.35, (a0 + b0) / 2, (a2 + b2) / 2, 0);
+          continue;
+        }
+        if (it.t === "glass") {
+          const [a0, a1, a2, b0, b1, b2] = it.b.map((v) => v * PX);
+          addBox(group, pkGlassMat, b0 - a0, b1 - a1, b2 - a2, (a0 + b0) / 2, (a1 + b1) / 2, (a2 + b2) / 2);
+          st.glass++;
+          continue;
+        }
+        if (it.t === "obox") {
+          const mesh = new THREE.Mesh(unitBox, PM[it.m] || m.wall);
+          mesh.scale.set(it.h[0] * 2 * PX, it.h[1] * 2 * PX, it.h[2] * 2 * PX);
+          mesh.position.copy(P(it.o));
+          mesh.quaternion.copy(Q(it.q));
+          group.add(mesh);
+          continue;
+        }
+        if (it.t === "hw") { buildHighway(group, it, lights, addLight); continue; }
+        const p = P(it.p);
+        if (it.t === "car") {
+          const a = addAnchor(it.k, p.x, p.z, 0, { y: p.y, quat: Q(it.q) });
+          a.userData.tint = it.tint;
+          if (it.mir) st.mirrorCars++;
+          else {
+            st.cars++;
+            st.how[it.how] = (st.how[it.how] || 0) + 1;
+            if (it.how === "park" && p.y < 0.05) addShadow(group, 2.2, 4.9, p.x, p.z, new THREE.Euler().setFromQuaternion(Q(it.q), "YXZ").y);
+          }
+          continue;
+        }
+        if (it.t === "light") {
+          const [pw, pd] = (it.panel || [60, 60]).map((v) => v * PX);
+          addBox(group, it.bad ? m.lightBad : m.light, pw, 0.04, pd, p.x, p.y + 0.02, p.z);
+          if (!it.mir && it.real !== false) addLight(p.x, p.y - 0.1, p.z, it.col ?? 0xdfeaff, it.k ?? 1, !!it.bad);
+          continue;
+        }
+        const sub = new THREE.Group();
+        const k = it.k;
+        if (k === "lamp" || k === "hwlamp") {
+          // ナトリウム灯：柱・腕・灯具（オレンジの発光）。高架の灯は道路の外側の縁から道路の上へ腕を伸ばす
+          const h = (it.h || 800) * PX;
+          subBox(sub, M.darkSteel, 0.16, h, 0.16, 0, h / 2, 0);
+          subBox(sub, M.darkSteel, 0.1, 0.1, 2.2, 0, h - 0.05, 1.1);
+          subBox(sub, M.darkSteel, 0.42, 0.14, 0.7, 0, h - 0.12, 2.15);
+          subBox(sub, M.sodium, 0.34, 0.04, 0.6, 0, h - 0.2, 2.15);
+          sub.position.copy(p);
+          sub.rotation.y = it.ry || 0;
+          if (!it.mir) {
+            const hp = new THREE.Vector3(0, h - 0.4, 2.15).applyEuler(sub.rotation).add(p);
+            addLight(hp.x, hp.y, hp.z, 0xffa24a, k === "hwlamp" ? 1.3 : 1.6);
+          }
+        } else if (k === "signal") {
+          // 車道の真ん中に立つ信号機（横型・両面）。灯は時間で青 → 黄 → 赤（render で切り替え）
+          subBox(sub, M.darkSteel, 0.14, 3.7, 0.14, 0, 1.85, 0);
+          subBox(sub, M.darkSteel, 0.08, 0.08, 1.0, 0, 3.6, 0);
+          subBox(sub, pkSignalBody, 1.32, 0.46, 0.3, 0, 3.95, 0);
+          ["g", "y", "r"].forEach((col, i) => {
+            for (const sd of [1, -1]) {
+              const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.04, 16), pkSignalMats[col]);
+              lamp.rotation.x = Math.PI / 2;
+              lamp.position.set(-0.42 + i * 0.42, 3.95, sd * 0.17);
+              sub.add(lamp);
+              subBox(sub, pkSignalBody, 0.36, 0.04, 0.16, -0.42 + i * 0.42, 4.14, sd * 0.24);
+            }
+          });
+          st.signals++;
+        } else if (k === "full") {
+          subBox(sub, M.darkSteel, 0.12, 2.6, 0.12, 0, 1.3, 0);
+          subBox(sub, M.darkSteel, 1.36, 0.72, 0.16, 0, 2.9, 0);
+          for (const sd of [1, -1]) {
+            const pl = new THREE.Mesh(unitPlane, fullSignMat);
+            pl.scale.set(1.24, 0.62, 1);
+            pl.position.set(0, 2.9, sd * 0.082);
+            pl.rotation.y = sd > 0 ? 0 : Math.PI;
+            pl.userData.keepUV = true;
+            sub.add(pl);
+          }
+          if (!it.mir) addLight(p.x, p.y + 2.4, p.z + 0.6, 0xff4a2a, 0.5);
+          st.full++;
+        } else if (k === "fallen") {
+          // 地面に倒れた標識（柱と逆三角の板）
+          subBox(sub, M.darkSteel, 3.2, 0.08, 0.08, 0, 0.05, 0);
+          const tri = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.03, 3), pkSignRed);
+          tri.rotation.set(0.12, 0.3, 0);
+          tri.position.set(1.85, 0.06, 0.1);
+          sub.add(tri);
+          const disk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 18), pkSignBlue);
+          disk.rotation.set(-0.08, 0, 0.5);
+          disk.position.set(-1.2, 0.16, 0.45);
+          sub.add(disk);
+        } else if (k === "lift") {
+          // 屋上のエレベーター：鋼鉄の箱・閉じた扉・▲ のボタン・階数表示
+          subBox(sub, M.darkSteel, 3.2, 3.0, 0.2, 0, 1.5, 0.1);
+          subBox(sub, M.darkSteel, 0.2, 3.0, 1.5, -1.5, 1.5, 0.75);
+          subBox(sub, M.darkSteel, 0.2, 3.0, 1.5, 1.5, 1.5, 0.75);
+          subBox(sub, M.darkSteel, 3.2, 0.2, 1.5, 0, 2.9, 0.75);
+          subBox(sub, steelLeafMat, 0.68, 2.3, 0.05, -0.35, 1.15, 1.42);
+          subBox(sub, steelLeafMat, 0.68, 2.3, 0.05, 0.35, 1.15, 1.42);
+          subBox(sub, M.darkSteel, 1.9, 0.18, 0.06, 0, 2.38, 1.44);
+          subBox(sub, M.darkSteel, 0.16, 0.3, 0.05, 1.05, 1.2, 1.47);
+          subBox(sub, elevBtnMat, 0.06, 0.06, 0.03, 1.05, 1.22, 1.5);
+          const ind = new THREE.Mesh(unitPlane, pkRoofIndMat);
+          ind.scale.set(0.4, 0.16, 1);
+          ind.position.set(0, 2.62, 1.5);
+          ind.userData.keepUV = true;
+          sub.add(ind);
+          if (!it.mir) addLight(p.x, p.y + 2.7, p.z + 2.0, 0xd8e6ff, 0.6);
+        } else if (k === "gantry") {
+          // 都市高速風の案内標識（門型）。看板は進行方向の手前を向く
+          const w = (it.w || 700) * PX;
+          for (const sx of [-w / 2 - 0.3, w / 2 + 0.3]) subBox(sub, M.darkSteel, 0.3, 6.4, 0.3, sx, 3.2, 0);
+          subBox(sub, M.darkSteel, w + 1.0, 0.3, 0.3, 0, 6.2, 0);
+          const sign = new THREE.Mesh(unitPlane, pkHwSignMats[it.text] || pkHwSignMats.entry);
+          sign.scale.set(Math.min(5.6, w * 0.8), 1.9, 1);
+          sign.position.set(0, 5.4, -0.2);
+          sign.rotation.y = Math.PI;
+          sign.userData.keepUV = true;
+          sub.add(sign);
+          subBox(sub, M.darkSteel, Math.min(5.6, w * 0.8) + 0.1, 2.0, 0.06, 0, 5.4, -0.15);
+        } else if (k === "portal") {
+          // トンネルの坑口（中は暗い。滑走中にここから地下へ落ちる）
+          const L = ((it.z1 || 2300) - it.p[2]) * PX;
+          subBox(sub, pkTunnelMat, 1.0, 10, L, -3.4, 5, L / 2);
+          subBox(sub, pkTunnelMat, 1.0, 10, L, 3.4, 5, L / 2);
+          subBox(sub, pkTunnelMat, 7.8, 1.0, L, 0, 9.5, L / 2);
+          subBox(sub, m.wall, 9.0, 2.2, 0.6, 0, 9.6, -0.1);
+          subBox(sub, blackMat, 5.8, 9.0, 0.1, 0, 4.5, L - 0.2);
+        }
+        sub.position.copy(p);
+        if (k !== "lamp" && k !== "hwlamp") sub.rotation.y = it.ry || 0;
+        bakeInto(group, sub);
+      }
+    };
     // ---- 歪な病院：サーバーが cm で渡す箱（hr）・物（ベッド・額縁・受付・ベンチ・エレベーター）・扉の廊下の扉（hd） ----
     const hospItems = () => {
       const HM = { wall: m.wall, floor: m.floor, ceil: m.ceil, dark: darkOpeningMat, black: blackMat, dim: hospDimMat, pit: hospPitMat, rail: hallRailMat };
@@ -2764,6 +3121,10 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (c.atrium) buildAtriumStack(group, c.atrium, S, srnd);
     if (c.skylight) buildSkylight(group, c.skylight, lights, addLight);
     if (c.area === "hospital") hospItems();
+    if (c.area === "parking" && c.hr) {
+      parkItems();
+      for (const L of lights) L.lv = -1;     // 屋外・立体駐車場：どの高さにいても近い灯から点ける
+    }
     if (c.beams) buildBeams(group, c.beams);
     for (const sl of c.slideMesh || []) buildSlide(group, sl);
 
@@ -3524,7 +3885,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     // 図書館の吹き抜け室：1F と側廊 2F は互いに見えるので、どちらの階にいても両方描き、照明も両方の階で使う
     // プールの吹き抜けホール（階段・2F の連絡橋）も同じ
     // 歪な病院は 3F・天井（180°）からも 1F・2F が見えるので、すべて両方の階を描く
-    built.open = c.zone === "lib_atrium" || (c.area === "pool" && c.zone === "hall") || c.area === "hospital";
+    built.open = c.zone === "lib_atrium" || (c.area === "pool" && c.zone === "hall") || c.area === "hospital" || c.area === "parking";
     for (const L of built.lights) L.lv = c.stair || built.open ? -1 : 0;
     scene.add(built.group);
     if (c.up?.kind === "floor") {
@@ -3572,6 +3933,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
     doorsMounted.delete(key);
     elevMounted.delete(key);
+    pkCellStats.delete(key);
     built.merged.forEach((g) => g.dispose());
     for (const a of built.anchors) instancers[a.kind].remove(a.anchor);
     mounted.delete(key);
@@ -3882,6 +4244,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     trackFps(now);
     animateDoors(dtr);
     animateHDoors(dtr);
+    animateSignals(now);
+    animateRain(dtr);
     animateElevators(dtr);
     animateGlitch(now);
     animateEntity(now);
@@ -3997,7 +4361,19 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         wakeBed: wakeBed ? { x: wakeBed.anchor.position.x / PX, z: wakeBed.anchor.position.z / PX, ry: wakeBed.anchor.rotation.y } : null };
     },
     pressElevator() { elevPressedAt = performance.now(); },
-    openHDoor,
+    openHDoor, setWeather, setRainCover,
+    // 検証用：車の描画だけを止める（swiftshader で歩行の検証を速くする。当たり判定はサーバーの箱なので変わらない）
+    debugCars(v) { for (const k of ["car_sedan", "car_dented", "car_van"]) instancers[k].setVisible(v); },
+    parkInfo: () => {
+      const sum = { cars: 0, mirrorCars: 0, how: {}, glass: 0, signals: 0, full: 0 };
+      for (const st of pkCellStats.values()) {
+        for (const k of ["cars", "mirrorCars", "glass", "signals", "full"]) sum[k] += st[k];
+        for (const [h, v] of Object.entries(st.how)) sum.how[h] = (sum.how[h] || 0) + v;
+      }
+      const inst = Object.fromEntries(["car_sedan", "car_dented", "car_van"].map((k) => [k, instancers[k].count()]));
+      const src = Object.fromEntries(["car_sedan", "car_dented", "car_van"].map((k) => [k, instancers[k].source()]));
+      return { ...sum, inst, src, signal: signalState, rain: { level: rainLevel, visible: rain.visible, shown: rainShown, wet: wetOn, roughness: matsFor("parking").floor.roughness } };
+    },
     hospInfo: () => ({ beds: instancers.bed.count(), bedSource: instancers.bed.source(), hdoors: hdoorsMounted.size, open: [...hdoorOpen],
       openAngles: [...hdoorsMounted].map(([i, d]) => [i, +d.angle.toFixed(2)]) }),
     waveDrop, waveProbe, showSlideTube, hideSlideTube,

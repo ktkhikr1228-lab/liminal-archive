@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/pool_map.php';
 require_once __DIR__ . '/hospital_map.php';
+require_once __DIR__ . '/parking_map.php';
 
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
@@ -13,7 +14,8 @@ require_once __DIR__ . '/hospital_map.php';
  *             湾曲した移行水路（cisternFactor 0→1）、床の高さと水位、2 本のウォータースライダー、2F の連絡橋、排水縦穴
  * - hospital  歪な病院：固定の骨格の完全な左右対称（hospital_map.php）。双子の待合室・アトリウム、80 床のベッドホール、
  *             2F の回廊 → 90° の壁歩きで 3F → 扉の上を歩く廊下 → 180° の天井
- * - parking   深夜の無人駐車場（屋外）：ナトリウム街灯・白線・車止め・カラーコーン・光る「満車 FULL」
+ * - parking   深夜の屋外駐車場＋壁の無い混沌の立体駐車場（parking_map.php の有限マップ）：傾いた・交差する・横倒しのスラブ、
+ *             スロープの表裏、車 90 台前後、道路の真ん中の信号機・満車 FULL、屋上のエレベーターと C1 風の高架、外周の偽の鏡
  * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
  * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
  *
@@ -136,6 +138,9 @@ function area_walkable(int $seed, string $area, int $gx, int $gz): bool
     if ($area === 'hospital') {
         return hosp_map_cell($seed, $gx, $gz) !== null;
     }
+    if ($area === 'parking') {
+        return pk_map_cell($seed, $gx, $gz);
+    }
     if ($area === 'culdesac') {
         return (abs($gx) <= 1 && $gz >= -22 && $gz <= 3) || (abs($gx) <= 3 && $gz >= -26 && $gz <= -23);
     }
@@ -216,6 +221,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
     if ($area === 'hospital' && !$cab) {
         return hosp_generate_cell($seed, $gx, $gz);
+    }
+    if ($area === 'parking' && !$cab) {
+        return pk_generate_cell($seed, $gx, $gz);
     }
     $wh = area_height($seed, $area, $gx, $gz);
     // 図書館の吹き抜け（中央の 1×2 マス）：周りの側廊へ段差の垂れ壁を下ろさない（手すり越しに上の層まで見通せる）

@@ -10,6 +10,17 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-17 駐車場（parking）の改修：壁なし 5 層の立体駐車場・斜路の裏・C1 風の高架スライダー・偽の鏡と実天気の雨
+- 駐車場だけを変更（lobby/library/pool/hospital/dreamcore/culdesac/plain の生成結果は HEAD と完全一致を確認）。セルは **`backrooms/parking_map.php`** の固定マップ（x −3060..3400 × z −1360..5780、399 マス）。`areas.php` は病院と同じく `area_walkable`／`area_generate_cell` の先頭で `pk_map_cell`／`pk_generate_cell` に振り分け（旧 `case 'parking'` はエレベーターかごのセル以外では通らない）
+- **立体駐車場**（x 680..3400）：地上＋1F〜4F＋屋上（y 380/760/1140/1520/1900）。壁なしで柱・床・ガードレールの断片だけ。床の欠け、L2・L4 の西の隙間（ジャンプで越えられる／落ちれば下の階）、柱の途中で折れた柱。斜路は strip A（奇数層へ）・strip B（偶数層へ）。交差する斜めの床・傾いた床・宙に浮いた 90° の板、北面の横倒しの床（壁として登ると 2F の床へ回り込む）
+- **斜路 S**（x −1360）：S1（地上 → 380）と S2（420 → 800）の間に跳べる隙間。S2 の高い端を越えると縁の x 軸まわりに 180° 回って裏を歩き（`pos`＋`axis` 付きのゾーン）、裏の低い端では足をスラブの下へ出して z 軸まわりに 180°（向きを保って地面へ落ちる）。重力の当たり判定は病院の 3 球に **OBB**（回転した箱、`prepOBB`／`obbPush`）を追加。駐車場では体の向き・歩く向き・重力を回転の途中から新しい上方向（`targetUp`／`targetQuat`）で扱い、斜面では接地面の法線方向に重力を掛け、下り坂は 24cm まで足元へ吸い付ける。宙に浮いたまま 0.7 秒なら普通の重力へ戻す安全策（`safetyResets`）
+- **車**：`car_sedan.glb`／`car_dented.glb`／`car_van.glb` の InstancedMesh（ボディの材質だけ白に複製して `setColorAt` で暗い無彩色）。シード 11 で 92 台（駐車 76・アスファルトや柱に斜めに半分埋まる 6・柱に刺さる 2・斜路の裏に逆さま 6・斜路の上 2）。シード 1/2/3/777/4242 で 88〜100 台
+- **路上**：車道の中央に動く信号機（10 秒周期で青 → 黄 → 赤）、途切れた横断歩道、倒れた道路標識、赤い LED の「満車 FULL」（地上・屋上）、橙の街灯。7 API（額縁・本）は 0
+- **出口 2 つ**：屋上のエレベーター（`[E] ▲ ボタンを押す` → 遷移 `lift`、`obs.rides++`、階数表示は専用の「R ▼」）。地上 11.4m の **C1 風の高架**（案内標識・遮音壁・橙の街灯）に入ると一方通行の滑走（`startSlide` の `c1`：900〜2300cm/s、バンクで視界を最大 34° 傾ける）→ 大きなバンクの環状カーブ → 暗いトンネルへ落ちて `startTransition("fall")` でランダムな別エリア
+- **偽の鏡**：外周は雨の筋のある半透明ガラス（桟つき）。境界から 16m（車は 11m）以内の床・柱・車・照明を鏡写しの位置に複製（Reflector なし。プレイヤーと融合体は映らない）。ガラスの当たりは境界のすぐ内側
+- **天気**：Open-Meteo の `sky`/`wind` で `world.setWeather`。rain/storm で雨粒（立体駐車場の下は `cover` で消す）・濡れたアスファルト（roughness 0.9 → 0.3）・雨と風のノイズ音。検証用に `__liminal.setWeather(sky, wind)`・`park()`・`world.debugCars(false)`（車の描画だけ止める）
+- 実測（headless・swiftshader）：車 92・逆さま 6・埋まり 6、信号 g→y→r、FULL 3。斜路 S1 → 隙間ジャンプ → S2 → 裏（up −Y）→ 表へ戻る → 再び裏 → 低い端から地面（y 0）、めり込み 0。横倒しの床を登って 2F（y 380）。屋上の縁から地面へ自由落下、L2 の隙間から下の斜路へ。屋上エレベーター → culdesac。C1：ロック後に S を押しても戻れない → トンネル → 別エリア（経路 137m、最大バンク 34.4°）。雨 storm で雨粒 1499（地上）／292（デッキ下）、7API 0、コンソールエラー 0
+
 ### 2026-12-16 歪な病院（hospital）の改修：鏡像の固定骨格・80 床ホール・回転重力の当たり判定
 - 病院だけを変更（lobby/library/pool/parking/dreamcore/culdesac/plain の生成結果は HEAD と完全一致を確認）。共通生成（layout.php の病院の分岐・areas.php の旧 `case 'hospital'`）は使わず、**`backrooms/hospital_map.php`** の固定骨格（x = 170cm を軸に東西が完全な鏡像）へ。layout.php に残る病院のパラメータは未使用。
 - **骨格**：中央のロビー（3×3）→ 廊下 → 80 床ホール（7×5、天井 10.8m）。東西の翼に待合室（4×4、赤 LED「000」の壁・暗い受付カウンター＋モニター、ベンチ、翼のエレベーター `elev_wing`＝押しても来ない）・診察室・病室・吹き抜け（3×4、高さ 25.2m、`skylight` に `mirror` で 4F〜7F の層を鏡像）。額縁（7 API の `paintingMats`）は傾けて掛ける。
