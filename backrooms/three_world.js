@@ -1254,6 +1254,124 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     };
   }
   const instancers = Object.fromEntries(Object.entries(FURN_SRC).map(([k, s]) => [k, makeInstancer(k, s)]));
+
+  // ---- 無限図書館の 3D 本棚：棚板・側板・背板と、色・高さ・厚みのばらばらな背表紙を InstancedMesh でまとめて描く ----
+  // セルごとに行列（と背表紙の色）の配列を作っておき、カメラのセルから SHELF_R セル以内のものだけを 4 つの InstancedMesh へ詰め直す。
+  // near：1F・2F の本棚（照明を受ける）／ stack：吹き抜けの上の層 3F〜8F（照明の届かない高さなので無照明。明るさは層ごとに焼き込む）
+  const SHELF_R = 6, STACK_R = 9;
+  const SPINE_COLORS = [0x6b1f1a, 0x2f4a32, 0x1f2d4a, 0x5a3a22, 0x8a6a2e, 0x1c1a18, 0xc8b894, 0x7a4a3a, 0x3e5a5e, 0x4a2a3a, 0x9a8a6a, 0x2a2420]
+    .map((h) => new THREE.Color(h));
+  function makeBatch(name, mat, max, colored) {
+    const mesh = new THREE.InstancedMesh(unitBox, mat, max);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.name = name;
+    if (colored) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
+    scene.add(mesh);
+    return mesh;
+  }
+  const shelfBatch = {
+    nb: makeBatch("shelf:boards", new THREE.MeshStandardMaterial({ color: 0x4a2e1c, roughness: 0.78 }), 24000, false),
+    ns: makeBatch("shelf:spines", new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 }), 120000, true),
+    sb: makeBatch("stack:boards", new THREE.MeshBasicMaterial({ color: 0x3c281a }), 12000, false),
+    ss: makeBatch("stack:spines", new THREE.MeshBasicMaterial({ color: 0xffffff }), 60000, true),
+    sr: makeBatch("stack:rails", new THREE.MeshBasicMaterial({ color: 0x8a6a3c }), 12000, false),
+  };
+  let shelfDirty = true, shelfCellKey = "";
+  const _bm = new THREE.Matrix4(), _bq = new THREE.Quaternion(), _bp = new THREE.Vector3(), _bs = new THREE.Vector3(), _be = new THREE.Euler();
+  function pushBox(arr, x, y, z, w, h, d, ry = 0, rz = 0) {
+    _be.set(0, ry, rz, "YXZ");
+    _bq.setFromEuler(_be);
+    _bm.compose(_bp.set(x, y, z), _bq, _bs.set(w, h, d));
+    for (let i = 0; i < 16; i++) arr.push(_bm.elements[i]);
+  }
+  const newShelfLists = () => ({ nb: [], ns: [], nsc: [], sb: [], ss: [], ssc: [], sr: [] });
+  // 壁際の本棚 1 台（f：壁の面の中心と部屋向きの ry、y0：床、span：幅、H：高さ）。near=false は上の層（shade で暗く）
+  function shelfUnit(S, near, f, y0, span, H, rnd, shade = 1) {
+    const B = near ? S.nb : S.sb, SP = near ? S.ns : S.ss, C = near ? S.nsc : S.ssc;
+    const co = Math.cos(f.ry), si = Math.sin(f.ry);
+    const at = (u, v) => [f.x + u * co + v * si, f.z - u * si + v * co];
+    const D = 0.3;
+    let [x, z] = at(0, 0.012);
+    pushBox(B, x, y0 + H / 2, z, span, H, 0.02, f.ry);                       // 背板
+    const bays = Math.max(1, Math.round(span / 0.9)), bw = span / bays;
+    for (let k = 0; k <= bays; k++) {                                        // 側板・仕切り
+      [x, z] = at(-span / 2 + k * bw, D / 2);
+      pushBox(B, x, y0 + H / 2, z, 0.035, H, D, f.ry);
+    }
+    const rows = 5, rh = (H - 0.08) / rows;
+    for (let r = 0; r <= rows; r++) {                                        // 棚板（いちばん下は台輪）
+      [x, z] = at(0, D / 2);
+      pushBox(B, x, y0 + 0.06 + r * rh, z, span, 0.025, D, f.ry);
+    }
+    for (let r = 0; r < rows; r++) {
+      const yb = y0 + 0.0725 + r * rh;
+      for (let k = 0; k < bays; k++) {
+        let u = -span / 2 + k * bw + 0.03;
+        const uEnd = -span / 2 + (k + 1) * bw - 0.02;
+        for (;;) {
+          if (rnd() < 0.035) u += 0.05 + rnd() * 0.14;                    // ところどころ抜けている
+          const w = 0.022 + rnd() * 0.04;
+          if (u + w > uEnd) break;
+          const h = Math.min(rh - 0.05, 0.19 + rnd() * 0.21);
+          const d = 0.16 + rnd() * 0.09;
+          const lean = rnd() < 0.04 ? (rnd() - 0.5) * 0.4 : 0;
+          [x, z] = at(u + w / 2, 0.035 + d / 2);
+          pushBox(SP, x, yb + h / 2, z, w, h, d, f.ry, lean);
+          const col = SPINE_COLORS[(rnd() * SPINE_COLORS.length) | 0], v = (0.7 + rnd() * 0.4) * shade;
+          C.push(col.r * v, col.g * v, col.b * v);
+          u += w + 0.002;
+        }
+      }
+    }
+  }
+  function composeShelves() {
+    shelfDirty = false;
+    const cgx = Math.floor(camera.position.x / CS), cgz = Math.floor(camera.position.z / CS);
+    const n = { nb: 0, ns: 0, sb: 0, ss: 0, sr: 0 };
+    const put = (k, arr, col) => {
+      const mesh = shelfBatch[k], cnt = arr.length / 16;
+      if (!cnt || n[k] + cnt > mesh.instanceMatrix.count) return;
+      mesh.instanceMatrix.array.set(arr, n[k] * 16);
+      if (col) mesh.instanceColor.array.set(col, n[k] * 3);
+      n[k] += cnt;
+    };
+    for (const [key, b] of mounted) {
+      const [gx, gz] = key.split(",").map(Number);
+      const d = Math.max(Math.abs(gx - cgx), Math.abs(gz - cgz));
+      for (const S of [b.shelf, b.upper?.shelf]) {
+        if (!S) continue;
+        if (d <= SHELF_R) { put("nb", S.nb); put("ns", S.ns, S.nsc); }
+        if (d <= STACK_R) { put("sb", S.sb); put("ss", S.ss, S.ssc); put("sr", S.sr); }
+      }
+    }
+    for (const [k, mesh] of Object.entries(shelfBatch)) {
+      mesh.count = n[k];
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+  }
+  const shelfInfo = () => Object.fromEntries(Object.entries(shelfBatch).map(([k, m]) => [k, m.count]));
+
+  // 吹き抜けの上の層（3F〜8F）の材質：照明の届かない高さなので、本棚の壁は自分のテクスチャでうっすら光らせて奥行きを見せる
+  const stackSlabMat = new THREE.MeshStandardMaterial({ color: 0x5b3f2a, roughness: 0.85, emissive: 0x2a1a0e });
+  const stackRailMat = new THREE.MeshStandardMaterial({ color: 0x8c6a3c, roughness: 0.45, metalness: 0.5, emissive: 0x1c130a });
+  const stackLampMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+  const stackPillarMat = new THREE.MeshStandardMaterial({ color: 0x3e281a, roughness: 0.8, emissive: 0x160d07 });
+  let stackWallMats = null;
+  function stackWallMat(k) {
+    if (!stackWallMats) {
+      const base = matsFor("library").wall;
+      stackWallMats = Array.from({ length: 8 }, (_, i) => {
+        const m2 = base.clone();
+        m2.emissive = new THREE.Color(0xffe6c4);
+        m2.emissiveMap = base.map;
+        m2.emissiveIntensity = Math.max(0.12, 0.34 - i * 0.035);
+        return m2;
+      });
+    }
+    return stackWallMats[Math.min(k, 7)];
+  }
   const DESK_W = 1.2, DESK_D = 0.7, CHAIR_HALF = 0.23;
 
   // ---- 辺（セルの境目）の構造：ドア枠・縦半分が壁に埋まったドア・くぐれる低い壁穴・鉄扉・覗くだけの壁穴 ----
@@ -1544,6 +1662,48 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
   }
 
+  // 3D の本棚を付けない壁（壁掛け・壁際の置き物がある最初の壁）
+  const LIB_WALL_PROPS = new Set(["painting", "board", "log_shelf", "reading_desk", "own_log", "log_desk", "desk_monitor", "reception"]);
+  // 吹き抜けの上の層：外周のマス（階段室を含む）ごとに、各層の床スラブ・外周の本棚の壁と 3D の棚・吹き抜け側の手すりと読書灯。
+  // 最上部（top）は天井スラブ。A は areas.php の atrium（グリッド座標）
+  function buildAtriumStack(group, A, S, rnd) {
+    const inRect = (gx, gz) => gx >= A.x && gx < A.x + A.w && gz >= A.z && gz < A.z + A.d;
+    const isVoid = (gx, gz) => A.voids.some(([vx, vz]) => vx === gx && vz === gz);
+    const D4 = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+    const step = A.step * PX, wallH = step - 0.3;
+    for (let k = 0; k <= A.levels; k++) {
+      const F = k === A.levels ? A.top * PX : (A.base + k * A.step) * PX;
+      const shade = Math.max(0.35, 0.9 - k * 0.1);
+      for (let gz = A.z; gz < A.z + A.d; gz++) {
+        for (let gx = A.x; gx < A.x + A.w; gx++) {
+          if (isVoid(gx, gz)) continue;
+          const cxx = gx * CS + CS / 2, czz = gz * CS + CS / 2;
+          addBox(group, stackSlabMat, CS, 0.28, CS, cxx, F - 0.14, czz);    // 床スラブ（下から見るとその層の天井。2F の天井面とは 2cm 離す）
+          if (k === A.levels) continue;
+          for (const [dir, [dx, dz]] of Object.entries(D4)) {
+            const nx = gx + dx, nz = gz + dz, cc = { gx, gz };
+            if (!inRect(nx, nz)) {
+              const f = wallFrame(cc, dir, WALL_T / 2), ns = dir === "N" || dir === "S";
+              addBox(group, stackWallMat(k), ns ? CS : WALL_T, wallH, ns ? WALL_T : CS, f.x, F + wallH / 2, f.z);
+              shelfUnit(S, false, wallFrame(cc, dir, WALL_T), F, CS - 0.9, 2.4, rnd, shade);
+            } else if (isVoid(nx, nz)) {
+              const E = edgeFrame(cc, dir);
+              const at = (u, d) => [E.ex + E.ax * u + E.nx * d, E.ez + E.az * u + E.nz * d];
+              edgeBox(group, stackRailMat, E, -CS / 2, CS / 2, F + 1.0, F + 1.06, 0.02, 0.1);
+              for (let u = -CS / 2 + 0.09; u < CS / 2; u += 0.16) {          // 手すりの支柱（InstancedMesh）
+                const [x, z] = at(u, 0.06);
+                pushBox(S.sr, x, F + 0.5, z, 0.022, 1.0, 0.022);
+              }
+              // 読書灯：上のスラブから吊るした小さな灯り（照明は当てず、灯り自体が光って見える）
+              const [lx, lz] = at(0, 0.7);
+              addBox(group, stackRailMat, 0.02, 0.5, 0.02, lx, F + wallH - 0.25, lz);
+              addBox(group, stackLampMat, 0.22, 0.12, 0.22, lx, F + wallH - 0.56, lz);
+            }
+          }
+        }
+      }
+    }
+  }
   function buildCell(c) {
     const m = matsFor(c.biome);
     const wh = (c.wallH || 320) * PX;
@@ -1554,6 +1714,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     const anchors = [];
     let interactAt = null;   // [E] の反応位置（プロップの正面）。null ならセル中心
     let vis = 0;             // 置いた 7 API の画像・本の数（検査用）
+    const S = newShelfLists();   // 3D 本棚のインスタンス（行列・背表紙の色）
     const key = `${c.gx},${c.gz}`;
     // o：y（高さ）・rx / rz（傾き。YXZ 順）・quat（任意の向き）・s（拡縮）
     const addAnchor = (kind, x, z, ry, o = {}) => {
@@ -1610,6 +1771,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     // セルごとの UV 回転（90° 単位）とオフセット：同じ模様の連続感を抑える
     const hc = (Math.imul(c.gx, 73856093) ^ Math.imul(c.gz, 19349663)) >>> 0;
     const cellUV = { cx, cz, rot: hc % 4, off: ((hc >>> 4) % 97) / 97 };
+    // 背表紙の並びの擬似乱数（セル固定。xorshift32）
+    let sst = (hc ^ (c.up ? 0 : 0x9e3779b9) ^ ((c.floorH || 0) * 2654435761)) >>> 0 || 1;
+    const srnd = () => { sst ^= sst << 13; sst >>>= 0; sst ^= sst >>> 17; sst ^= sst << 5; sst >>>= 0; return sst / 4294967296; };
 
     // 床（階段の吹き抜けは、下り階段の穴を空けて 4 枚に分ける）
     const props = c.props || [];
@@ -1820,6 +1984,35 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       hd.userData.ao = aoHeader(wh);
       group.add(hd);
     }
+
+    // ---- 無限図書館：壁はすべて 3D の本棚（高さ 2.4m。その上は壁の本棚テクスチャが続く）。壁掛けの置き物のある壁は除く ----
+    if (c.biome === "library" && !c.stair && !props.includes("stairwell")) {
+      const wallProp = props.some((p) => LIB_WALL_PROPS.has(p)) ? firstWall(c) : null;
+      for (const dir of ["N", "S", "W", "E"]) {
+        if (!c.walls[dir] || dir === wallProp) continue;
+        shelfUnit(S, true, wallFrame(c, dir, WALL_T), 0, CS - 0.9, Math.min(2.4, wh - 0.4), srnd);
+      }
+    }
+    // 図書館の側廊 2F：吹き抜けに面した辺に手すり（落ちない当たり判定）と、1F の天井〜2F の床のスラブの小口
+    for (const dir of Object.keys(c.rail || {})) {
+      const F = edgeFrame(c, dir);
+      edgeBox(group, stackRailMat, F, -CS / 2, CS / 2, 1.0, 1.06, 0.02, 0.1);
+      edgeBox(group, stackRailMat, F, -CS / 2, CS / 2, 0.08, 0.12, 0.035, 0.085);
+      for (let u = -CS / 2 + 0.09; u < CS / 2; u += 0.16) edgeBox(group, stackRailMat, F, u - 0.011, u + 0.011, 0.12, 1.0, 0.049, 0.071);
+      edgeBox(group, stackSlabMat, F, -CS / 2, CS / 2, -0.22, 0.0, 0, 0.06);
+      edgeSolid(solids, F, -CS / 2, CS / 2, 0, 0.12);
+    }
+    // 吹き抜けの四隅の柱（1F の床から最上部まで。1F・2F とも当たり判定）
+    if (c.voidRect) {
+      const [vx0, vz0, vx1, vz1] = c.voidRect;
+      for (const [px, pz] of [[c.gx, c.gz], [c.gx + 1, c.gz], [c.gx, c.gz + 1], [c.gx + 1, c.gz + 1]]) {
+        if ((px !== vx0 && px !== vx1) || (pz !== vz0 && pz !== vz1)) continue;
+        addBox(group, stackPillarMat, 0.38, wh, 0.38, px * CS, wh / 2, pz * CS);
+        solids.push({ cx: px * CS, cz: pz * CS, hx: 0.21, hz: 0.21 }, { cx: px * CS, cz: pz * CS, hx: 0.21, hz: 0.21, lv: 1 });
+      }
+    }
+    // 吹き抜けの上の層 3F〜8F（吹き抜けの 1 マス目がまとめて描く。視覚だけで当たり判定なし）
+    if (c.atrium) buildAtriumStack(group, c.atrium, S, srnd);
 
     // ---- プロップ（自販機は GLB、それ以外は落ち着いた色のパーツで組んだ什器） ----
     for (const p of c.props || []) {
@@ -2184,7 +2377,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         // 棚から 1 冊だけ少し飛び出した本（[E] で抜き出して読む）
         const side = firstWall(c);
         if (side) {
-          const f = wallFrame(c, side, WALL_T + 0.08);
+          const f = wallFrame(c, side, WALL_T + (c.biome === "library" ? 0.3 : 0.08));   // 図書館は 3D の棚から飛び出す
           addBox(group, propMat(0x7a2a22), 0.05, 0.3, 0.22, f.x, 1.38, f.z, f.ry);
           interactAt = { x: f.x + Math.sin(f.ry) * 0.5, z: f.z + Math.cos(f.ry) * 0.5 };
         }
@@ -2210,7 +2403,19 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         solids.push(aabb(f.x, f.z, f.ry, 1.64, 0.44));
         addShadow(group, 2.0, 0.8, f.x, f.z, f.ry);
         interactAt = { x: f.x + Math.sin(f.ry) * 0.7, z: f.z + Math.cos(f.ry) * 0.7 };
-      } else if (p === "own_log" || p === "reading_desk") {
+      } else if (p === "shelf_free") {
+        // 部屋の中に自立する両面の本棚（背中合わせの 2 台。[E] で 1 冊抜き出す）
+        const ry = (hc >>> 5) % 2 ? 0 : Math.PI / 2;
+        const co = Math.cos(ry), si = Math.sin(ry);
+        for (const sgn of [1, -1]) {
+          const fr = { x: cx - sgn * si * 0.02, z: cz - sgn * co * 0.02, ry: sgn > 0 ? ry : ry + Math.PI };
+          shelfUnit(S, true, fr, 0, 2.0, 2.2, srnd);
+        }
+        addBox(group, propMat(0x4a2e1c), 2.06, 0.05, 0.66, cx, 2.225, cz, ry);
+        solids.push(aabb(cx, cz, ry, 2.06, 0.66));
+        addShadow(group, 2.5, 1.1, cx, cz, ry);
+        interactAt = { x: cx + si * 0.75, z: cz + co * 0.75 };
+      } else if (p === "own_log" || p === "reading_desk" || p === "log_desk") {
         // 読書机：緑のシェードの読書灯と本。own_log は開いたままの 1 冊（自分の記録本）
         const side = firstWall(c);
         const f = side ? wallFurn("desk", side) : (furn("desk", cx, cz, rr(3) * Math.PI * 2), { x: cx, z: cz, ry: rr(3) * Math.PI * 2 });
@@ -2221,7 +2426,13 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         addBox(group, M.lampShade, 0.32, 0.08, 0.14, lamp.x, 1.06, lamp.z, f.ry);
         addLight(lamp.x, 1.02, lamp.z, 0xffd9a0, 0.22);
         const bk = at(0.1, 0.05);
-        if (p === "own_log") {
+        if (p === "log_desk") {
+          // 閲覧台：灰色の観測記録の綴じ込みが積まれ、1 冊だけ開いている
+          for (let k = 0; k < 4; k++) addBox(group, k % 2 ? M.binder2 : M.binder, 0.26, 0.045, 0.33, bk.x - co * 0.28, 0.745 + k * 0.046, bk.z + si * 0.28, f.ry + (k - 1.5) * 0.06);
+          addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.02, 0.727, bk.z - si * 0.02, f.ry - 0.04);
+          addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.25, 0.727, bk.z - si * 0.25, f.ry + 0.04);
+          addBox(group, M.binder, 0.47, 0.01, 0.32, bk.x + co * 0.135, 0.72, bk.z - si * 0.135, f.ry);
+        } else if (p === "own_log") {
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x - co * 0.115, 0.727, bk.z + si * 0.115, f.ry - 0.04);
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.115, 0.727, bk.z - si * 0.115, f.ry + 0.04);
           addBox(group, propMat(0x23324a), 0.47, 0.01, 0.32, bk.x, 0.72, bk.z, f.ry);
@@ -2432,7 +2643,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (c.stair) buildStair(group, c, m, cellUV);
 
     const merged = mergeStatic(group);
-    return { group, lights, solids, anchors, merged, interactAt, vis };
+    const any = S.nb.length || S.sb.length || S.sr.length;
+    const shelf = any ? Object.fromEntries(Object.entries(S).map(([k, a]) => [k, new Float32Array(a)])) : null;
+    return { group, lights, solids, anchors, merged, interactAt, vis, shelf };
   }
 
   // セル内の静的メッシュ（床・壁・天井・仮プロップ）をマテリアルごとに 1 つへ結合する。
@@ -2514,7 +2727,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (mounted.has(key)) return;
     const built = buildCell(c);
     built.isStair = !!c.stair;
-    for (const L of built.lights) L.lv = c.stair ? -1 : 0;
+    // 図書館の吹き抜け室：1F と側廊 2F は互いに見えるので、どちらの階にいても両方描き、照明も両方の階で使う
+    built.open = c.zone === "lib_atrium";
+    for (const L of built.lights) L.lv = c.stair || built.open ? -1 : 0;
     scene.add(built.group);
     if (c.up?.kind === "floor") {
       const FH = (c.up.floorH || 360) * PX;
@@ -2522,8 +2737,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       upper.group.position.y = FH;
       scene.add(upper.group);
       upper.group.updateMatrixWorld(true);
-      for (const L of upper.lights) { L.pos.y += FH; L.lv = 1; }
+      for (const L of upper.lights) { L.pos.y += FH; L.lv = built.open ? -1 : 1; }
       for (const s of upper.solids) s.lv = 1;
+      if (upper.shelf) for (const k of ["nb", "ns", "sb", "ss", "sr"]) for (let i = 13; i < upper.shelf[k].length; i += 16) upper.shelf[k][i] += FH;
       built.upper = upper;
       built.lights.push(...upper.lights);
       built.solids.push(...upper.solids);
@@ -2534,11 +2750,12 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     mounted.set(key, built);
     solidsByCell.set(key, built.solids);
     lightsDirty = true;
+    if (built.shelf || built.upper?.shelf) shelfDirty = true;
   }
   let floorView = { level: 0, show1: true, show2: false };
   function applyFloorView(b) {
-    b.group.visible = floorView.show1 || b.isStair;
-    if (b.upper) b.upper.group.visible = floorView.show2;
+    b.group.visible = floorView.show1 || b.isStair || b.open;
+    if (b.upper) b.upper.group.visible = floorView.show2 || b.open;
   }
   // level：プレイヤーの階（0 / 1）。show1 / show2：1 階・2 階のグループを描くか
   function setFloorView(level, show1, show2) {
@@ -2562,6 +2779,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     for (const a of built.anchors) instancers[a.kind].remove(a.anchor);
     mounted.delete(key);
     solidsByCell.delete(key);
+    if (built.shelf || built.upper?.shelf) shelfDirty = true;
     lightsDirty = true;
   }
 
@@ -2868,6 +3086,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     animateElevators(dtr);
     animateGlitch(now);
     animateEntity(now);
+    const camKey = `${Math.floor(camera.position.x / CS)},${Math.floor(camera.position.z / CS)}`;
+    if (camKey !== shelfCellKey) { shelfCellKey = camKey; shelfDirty = true; }
+    if (shelfDirty) composeShelves();
     sky.position.copy(camera.position);
     rippleMap.offset.set((now * 0.00002) % 1, (now * 0.000013) % 1);
     curtainLitMat.emissiveIntensity = 0.55 + Math.abs(Math.sin(now * 0.0071) * Math.sin(now * 0.0023)) * 0.9 + (Math.random() < 0.05 ? 0.6 : 0);
@@ -2939,7 +3160,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
     setPower, setLightSwitch, setGravityQuat, setWeatherFog, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
-    setElevatorFloor, setPlateText, resetWorld, placeWakeBed, rectFree,
+    setElevatorFloor, setPlateText, resetWorld, placeWakeBed, rectFree, shelfInfo,
     // 検査用：融合体の読み込み状態と見た目、目覚めのベッド
     entityInfo: () => {
       let meshes = 0, eyes = 0;

@@ -229,12 +229,18 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $info = AREA_INFO[$area];
     $cab = area_is_cab($gx, $gz);
     $wh = area_height($seed, $area, $gx, $gz);
+    // 図書館の吹き抜け（中央の 1×2 マス）：周りの側廊へ段差の垂れ壁を下ろさない（手すり越しに上の層まで見通せる）
+    $atVoid = null;
+    if ($area === 'library' && !$cab) {
+        [$Lv, $iv] = ar_locate($seed, $area, $gx, $gz);
+        $atVoid = $Lv['atVoid'][$iv] ?? null;
+    }
     $D = ['N' => [0, -1], 'S' => [0, 1], 'W' => [-1, 0], 'E' => [1, 0]];
     $walls = [];
     $steps = [];
     foreach ($D as $dir => [$dx, $dz]) {
         $walls[$dir] = area_wall($seed, $area, $gx, $gz, $dir);
-        if (!$walls[$dir] && (!$info['outdoor'] || $cab)) {
+        if (!$walls[$dir] && (!$info['outdoor'] || $cab) && $atVoid === null) {
             $nh = area_height($seed, $area, $gx + $dx, $gz + $dz);
             if ($nh < $wh && !($info['outdoor'] && !area_is_cab($gx + $dx, $gz + $dz))) {
                 $steps[$dir] = $nh;
@@ -270,6 +276,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $shelfBook = ['kind' => 'book', 'label' => '[E] 棚から本を抜き出す'];
     $floorBook = ['kind' => 'book', 'label' => '[E] 床の本を拾って読む'];
     $logBook = ['kind' => 'logbook', 'label' => '[E] 観測記録の棚から 1 冊抜き出す'];
+    $logDesk = ['kind' => 'logbook', 'label' => '[E] 閲覧台の観測記録を開く'];
+    $atrium = null;
+    $voidRect = null;
 
     if (area_indoor($area) && !$cab) {
         [$L, $i, $lx, $lz] = ar_locate($seed, $area, $gx, $gz);
@@ -313,9 +322,45 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                 if ($type === 'scale') {
                     $zone = $wh >= FOG_TOP_H ? 'scale_high' : 'scale';
                 }
+                if ($type === 'lib_atrium') {
+                    // 吹き抜け室：外周の 1F は壁際に本棚・額縁、吹き抜けの床には閲覧台（観測記録の本）と読書机
+                    $zone = 'lib_atrium';
+                    $lightOff = $h % 5 === 0;
+                    if ($atVoid !== null) {
+                        $A = $L['atriums'][$atVoid];
+                        $gx0 = $gx - ($lx - $A['x']);
+                        $gz0 = $gz - ($lz - $A['z']);
+                        $toG = fn(int $k): array => [$gx0 + ($k % REG_R) - $A['x'], $gz0 + intdiv($k, REG_R) - $A['z']];
+                        $vs = array_map($toG, $A['voids']);
+                        $voidRect = [min(array_column($vs, 0)), min(array_column($vs, 1)), max(array_column($vs, 0)) + 1, max(array_column($vs, 1)) + 1];
+                        $lightOff = true;   // 吹き抜けの天井（26m）には照明を付けない
+                        if ($A['voids'][0] === $i) {
+                            // 吹き抜けの 1 マス目が上の層（3F〜8F）をまとめて描く
+                            $atrium = ['x' => $gx0, 'z' => $gz0, 'w' => $A['w'], 'd' => $A['d'], 'voids' => $vs,
+                                'shaft' => array_map($toG, $A['shaft']), 'base' => LIB_LAYER_BASE, 'step' => LIB_LAYER_STEP,
+                                'levels' => LIB_LAYERS, 'top' => LIB_ATRIUM_TOP];
+                            $props[] = 'log_desk';
+                            $interact = $logDesk;
+                        } elseif ($r < 60) {
+                            $props[] = 'reading_desk';
+                            $interact = $book;
+                        }
+                    } elseif ($anyWall) {
+                        if ($r < 22) {
+                            $props[] = 'shelf_book';
+                            $interact = $shelfBook;
+                        } elseif ($r < 40) {
+                            $props[] = 'painting';
+                        } elseif ($r < 52) {
+                            $props[] = 'open_book';
+                            $interact = $floorBook;
+                        }
+                    }
+                    break;
+                }
                 if ($gx === 1 && $gz === 0) {
-                    $props[] = 'log_shelf';
-                    $interact = $logBook;
+                    $props[] = 'log_desk';   // 開始の部屋の閲覧台：他のテスターの観測記録
+                    $interact = $logDesk;
                 } elseif ($gx === 0 && $gz === 2) {
                     $props[] = 'own_log';
                     $interact = ['kind' => 'ownlog', 'label' => '[E] 机の上の記録本を開く'];
@@ -354,9 +399,12 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         $interact = $floorBook;
                     } elseif ($r < $desk + 18) {
                         $props[] = 'chair';
+                    } elseif ($r < $desk + 40 && $type !== 'aisle' && $type !== 'scale' && !$nearSpawn) {
+                        $props[] = 'shelf_free';  // 部屋の中に自立する両面の本棚（[E] で 1 冊抜き出す）
+                        $interact = $shelfBook;
                     }
                 }
-                $lightOff = $wh >= FOG_TOP_H || $h % 5 === 0;
+                $lightOff = $h % 5 === 0;   // 図書館の高い天井は白い霧にしない（暗い木の天井と照明）
                 break;
 
             case 'pool':
@@ -500,7 +548,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         }
     }
 
-    $fogTop = $wh >= FOG_TOP_H;
+    $fogTop = $wh >= FOG_TOP_H && $area !== 'library';
     // 7 API の画像・本を置かない：プール＋地下貯水池・屋外エリア・天井の無い（白い霧の）区画（vis_props_allowed）
     $noVisual = $cab || !vis_props_allowed($area, $info['outdoor'], $fogTop);
     if ($noVisual) {
@@ -525,6 +573,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'fogTop'    => $fogTop,
         // 7 API の画像・本を置かない：屋外・プールと貯水池（2 階も含む）・天井の無い（白い霧の）区画
         'noVisual'  => $noVisual,
+        // 図書館の吹き抜け：voidRect は吹き抜けのマスの範囲 [gx0, gz0, gx1, gz1)（柱を立てる）。atrium は上の層を描く 1 マス目だけ
+        'voidRect'  => $voidRect,
+        'atrium'    => $atrium,
         'inRoom'    => false,
         'level'     => 1,
         'depth'     => 0,

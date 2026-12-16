@@ -10,6 +10,17 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-16 無限図書館（library）の改修：吹き抜けの 2 層＋見上げる上層、3D 本棚、閲覧台の観測記録
+- 図書館だけを変更（他エリアの生成結果は不変：lobby/pool/hospital/parking/dreamcore/culdesac の全セルを新旧で比較し一致。新しいキー voidRect・atrium・up.rail は図書館以外 null／空）。
+- **吹き抜け室**（layout.php 手順 1b）：区画ごとに 3×4／4×3 の葉を最大 4 つ（必ず 1 つ）`lib_atrium` に。外周の 1 列に階段（入口→下段→上段→2F 踊り場）、中央 1×2 が吹き抜け（cellH = LIB_ATRIUM_TOP 2640）、残りの外周が手すり付きの側廊 2F（u の type `gallery`）。旧 `stair` 葉は廃止。図書館の部屋は最大 4 辺・12 セル（開始室は従来どおり）。細長い葉は aisle／scale。
+- **2F 側廊**：吹き抜けに面した辺は `up.rail`。手すり・支柱・スラブ小口を描き、辺に lv 1 の当たり判定（落下しない）。階段の吹き抜け側は全て壁（3 シード 158 辺で確認）。吹き抜け四隅の柱は lv 0／1 両方の当たり判定。
+- **上層 3F〜8F（視覚のみ）**：吹き抜けの 1 マス目（areas の `atrium`）が LIB_LAYER_BASE 690 から 330 ごとに 6 層＋天井スラブを描く。外周は本棚テクスチャを自発光させた壁＋3D 本棚、吹き抜け側に手すりと吊り読書灯（MeshBasic）。照明は使わない。lib_atrium は霧の白天井の対象外（zone 名が atrium でない）。吹き抜け室は 1F／2F どちらにいても両階を描画し、照明も lv -1。
+- **3D 本棚**（three_world.js `shelfUnit`／`composeShelves`）：背板・側板・棚板 6 枚・背表紙（幅・高さ・奥行き・色ばらばら、たまに傾き・抜け）。セルごとに行列を Float32Array で持ち、カメラのセルから 6 セル（上層は 9 セル）以内を 5 つの InstancedMesh（shelf:boards/spines、stack:boards/spines/rails）に詰め直す。図書館の壁は全て 3D 棚（階段・壁掛けの置き物がある最初の壁は除く）、新プロップ `shelf_free`（部屋の中の両面自立棚、[E] で青空文庫）。`world.shelfInfo()` で件数。
+- [E] 青空文庫：棚の壁（`shelfWallAhead`）・shelf_book・shelf_free・床の本は従来どおり。7 API 配置（額縁・床の本・open_book）は維持し、2F 側廊の壁にも painting／open_book。
+- **閲覧台の観測記録** `log_desk`：吹き抜けの 1 マス目と開始室の (1,0)。[E] で openBook("logs")（api_log.php?list=1）。sendBeacon（app.js）はそのまま。
+- **保存先** `obs_store.php`：`OBS_FIRESTORE_PROJECT`（＋`OBS_FIRESTORE_COLLECTION`）→ Firestore REST、`OBS_GCS_BUCKET`（＋`OBS_GCS_OBJECT`）→ GCS の JSON 1 つ（ifGenerationMatch で再試行）、無し／失敗 → cache/observations.json。トークンは Cloud Run のメタデータサーバー（`OBS_ACCESS_TOKEN` でも可。取得失敗は 60 秒ローカルへ）。応答に `store`。自由入力の文字列は保存しない。**実 GCP への書き込みは未検証**（不正な env でローカルへ落ちることは確認）。使うなら Cloud Run のサービスアカウントに Firestore／Storage の権限と env を設定すること。
+- 実測（headless・swiftshader）：階段を W で上って 2F 踊り場 posY 359.4、側廊を吹き抜けへ歩くと辺の 64px 手前で停止・ジャンプしても 2F のまま、`canStand(吹き抜け, 2F)` false、吹き抜けから見上げると 3F〜8F の層と最上部が見える、青空文庫（2F 棚・1F 棚 2 か所・床の本・自立棚）と閲覧台の観測記録が開く、文字化けなし、コンソールエラー 0。インスタンス数 例：boards 2736／spines 59050／stack spines 19998。
+
 ### 2026-12-16 融合体を実モデル（entity_amalgamation.glb）へ差し替え・捕獲後はベッドの上で目覚める
 - **GLB の取り込み**：`C:\Users\katao\Dev\_glb_staging\output\` から `entity_amalgamation.glb`（1.56MB・17,486 三角形・1.44×1.44×2.20m・原点は足元の中心）と、駐車場改修用の `car_sedan.glb`・`car_dented.glb`・`car_van.glb`（前方 −Z・原点は底面。まだどこにも置いていない）を `backrooms/assets/models/` へ。`SOURCES.md` に自作モデルの表を追加
 - **融合体**（`three_world.js`）：旧仮モデル（黒い箱＋黄色く光る球の目、規制モード用のピンクの箱）を削除。GLB を外接箱から足元の中心に合わせ直し、実寸（高さ約 2.2m）のまま。マテリアルは roughness ≥ 0.8・metalness ≤ 0.05 の乾いたマット質感にそろえる。`animateEntity` で家具の山がきしむような小さな傾き・沈み込み（足元は 2cm 浮かせて床に沈まない）。イントロの覗き（`updatePeek`）と徘徊・追跡（`updateEntity`）は同じ 1 体を `setEntity` で動かす。規制モードは Dog CEO の写真の板に切り替え（写真が読めないときは融合体のまま）

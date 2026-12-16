@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/obs_store.php';
 
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
@@ -16,21 +17,14 @@ header('Cache-Control: no-store');
  * GET ?list=1&self=ID … 他のテスターの記録（新しい順・最大 12 件）。観測中のまま 10 分以上更新の無いものは「通信途絶」として返す。
  * GET ?id=ID … その記録 1 件。
  *
- * 保存先は cache/observations.json（Cloud Run ではインスタンスごとの一時領域。入れ替わると消える）。
+ * 保存先は obs_store.php：環境変数 OBS_FIRESTORE_PROJECT があれば Firestore、OBS_GCS_BUCKET があれば Cloud Storage、
+ * どちらも無い・通信できないときは cache/observations.json（Cloud Run ではインスタンスごとの一時領域）。応答の store に実際の保存先。
+ * 無限図書館の閲覧台（log_desk）・観測記録の棚から、他のテスターの記録を本として読む（app.js の openBook("logs")）。
  */
 const OBS_AREAS = ['lobby', 'library', 'pool', 'hospital', 'parking', 'dreamcore', 'culdesac'];
 const OBS_STATUS = ['observing', 'lost'];
 const OBS_MAX = 200;
 const OBS_STALE = 600;
-
-function obs_read(): array
-{
-    if (!is_file(OBS_FILE)) {
-        return [];
-    }
-    $d = json_decode((string)file_get_contents(OBS_FILE), true);
-    return is_array($d) ? $d : [];
-}
 
 function obs_public(array $e): array
 {
@@ -70,23 +64,8 @@ if ($method === 'POST') {
     $areas = array_values(array_unique(array_filter((array)($b['areas'] ?? []), fn($a) => in_array($a, OBS_AREAS, true))));
     $status = in_array($b['status'] ?? '', OBS_STATUS, true) ? (string)$b['status'] : 'observing';
 
-    if (!is_dir(CACHE_DIR)) {
-        @mkdir(CACHE_DIR, 0775, true);
-    }
-    // 読み書きの間は排他ロック（同時に送られても記録が消えない）
-    $fp = @fopen(OBS_FILE, 'c+');
-    if (!$fp || !flock($fp, LOCK_EX)) {
-        echo '{"ok":false}';
-        exit;
-    }
-    $data = json_decode((string)stream_get_contents($fp), true);
-    $data = is_array($data) ? $data : [];
-    $prev = $data[$id] ?? null;
-    $maxNo = 0;
-    foreach ($data as $e) {
-        $maxNo = max($maxNo, (int)($e['no'] ?? 0));
-    }
-    $data[$id] = [
+    // 前の記録（同じ id）と、これまでの最大の番号から 1 件を作る（保存先ごとの読み書き・排他は obs_store.php）
+    $make = fn(?array $prev, int $maxNo): array => [
         'id'       => $id,
         'no'       => is_array($prev) ? (int)$prev['no'] : $maxNo + 1,
         't'        => $int('t', 86400),
@@ -102,21 +81,12 @@ if ($method === 'POST') {
         'started'  => is_array($prev) ? (int)$prev['started'] : time(),
         'updated'  => time(),
     ];
-    if (count($data) > OBS_MAX) {
-        uasort($data, fn($a, $b) => ($b['updated'] ?? 0) <=> ($a['updated'] ?? 0));
-        $data = array_slice($data, 0, OBS_MAX, true);
-    }
-    ftruncate($fp, 0);
-    rewind($fp);
-    fwrite($fp, json_encode($data, JSON_UNESCAPED_UNICODE));
-    fflush($fp);
-    flock($fp, LOCK_UN);
-    fclose($fp);
-    echo json_encode(['ok' => true, 'entry' => obs_public($data[$id])], JSON_UNESCAPED_UNICODE);
+    [$entry, $store] = obs_store_save($id, $make, OBS_MAX);
+    echo $entry === null ? '{"ok":false}' : json_encode(['ok' => true, 'store' => $store, 'entry' => obs_public($entry)], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
-$data = obs_read();
+[$data, $store] = obs_store_load();
 if (isset($_GET['id'])) {
     $id = (string)$_GET['id'];
     echo json_encode(['ok' => isset($data[$id]), 'entry' => isset($data[$id]) ? obs_public($data[$id]) : null], JSON_UNESCAPED_UNICODE);
@@ -135,4 +105,4 @@ if (!$out) {
          'area' => 'hospital', 'areas' => ['lobby', 'hospital'], 'status' => 'lost', 'started' => '1999-08-30 23:41', 'updated' => '1999-08-30 23:50'],
     ];
 }
-echo json_encode(['ok' => true, 'logs' => $out], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+echo json_encode(['ok' => true, 'store' => $store, 'logs' => $out], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

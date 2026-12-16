@@ -22,6 +22,11 @@ const FLOOR_H = 360;           // 2 階の床の高さ（cm）
 const DECK_CEIL = 340;         // 2 階の下の 1 階の天井（床スラブ 20cm）
 const UP_H = 300;              // 2 階の天井高（cm）
 const SHAFT_H = FLOOR_H + UP_H; // 階段室の天井（2 階の天井と同じ高さ）
+// 無限図書館の吹き抜け：3F〜8F の視覚の層（床の高さ LIB_LAYER_BASE + k × LIB_LAYER_STEP、k = 0..LIB_LAYERS-1）と最上部の天井
+const LIB_LAYER_BASE = SHAFT_H + 30;   // 3F の床（2 階の天井 6.6m の上に床スラブ 30cm）
+const LIB_LAYER_STEP = 330;
+const LIB_LAYERS = 6;
+const LIB_ATRIUM_TOP = LIB_LAYER_BASE + LIB_LAYER_STEP * (LIB_LAYERS - 1) + UP_H;
 
 /**
  * 屋内共通 7 API（api_visuals.php）の画像・本を使う置き物。置いてよいのは Level 0・無限図書館・歪な病院の
@@ -53,8 +58,9 @@ function reg_params(string $area): array
             return ['corrL' => 6, 'corrP' => 30, 'dead' => 14, 'extra' => 22, 'maxSide' => 6, 'maxArea' => 30,
                     'roomy' => ['pool_small', 'pool_big', 'locker']];
         case 'library':
-            return ['corrL' => 6, 'corrP' => 28, 'dead' => 18, 'extra' => 22, 'maxSide' => 6, 'maxArea' => 30,
-                    'roomy' => ['stacks']];
+            // 部屋は最大 3×4（CLAUDE.md の絶対禁止 3）。幅 1 マスの本棚の通路（aisle）だけは長いまま残す（longThin）
+            return ['corrL' => 6, 'corrP' => 28, 'dead' => 18, 'extra' => 22, 'maxSide' => 4, 'maxArea' => 12,
+                    'roomy' => ['stacks', 'reading'], 'longThin' => true];
         default: // lobby
             return ['corrL' => 6, 'corrP' => 32, 'dead' => 28, 'extra' => 20, 'maxSide' => 6, 'maxArea' => 30,
                     'roomy' => ['room', 'low']];
@@ -104,13 +110,11 @@ function reg_leaf_type(string $area, callable $rnd, int $w, int $d): string
             }
             return $a >= 9 ? 'pool_big' : 'pool_small';
         case 'library':
+            // 吹き抜け室（lib_atrium）は reg_build で 3×4 の葉から選ぶ。白い霧の階段の吹き抜け（stair）は作らない
             if ($thin) {
                 return max($w, $d) >= 5 && $rnd(100) < 35 ? 'scale' : 'aisle';
             }
-            if ($a >= 9 && min($w, $d) >= 3 && $rnd(100) < 6) {
-                return 'stair';
-            }
-            return $a >= 20 ? 'reading' : 'stacks';
+            return $a >= 9 && $rnd(100) < 45 ? 'reading' : 'stacks';
         default:
             if ($thin) {
                 return max($w, $d) >= 5 && $rnd(100) < 35 ? 'scale' : 'corr';
@@ -168,7 +172,7 @@ function reg_bsp(callable $rnd, string $area, array $P, int $x0, int $z0, int $w
     while ($stack) {
         [$x, $z, $w, $d] = array_pop($stack);
         $a = $w * $d;
-        $must = max($w, $d) > $P['maxSide'] || $a > $P['maxArea'];
+        $must = (max($w, $d) > $P['maxSide'] || $a > $P['maxArea']) && !(!empty($P['longThin']) && ($w === 1 || $d === 1));
         $stop = $w === 1 || $d === 1 || (max($w, $d) < 4 && !$must);
         if (!$stop && !$must) {
             switch ($area) {
@@ -466,9 +470,83 @@ function reg_build(int $seed, string $area, int $rx, int $rz, array $reserved = 
         }
     }
 
-    // ---- 2. 2 階建ての棟（矩形。外周 1 マスは手作りの部屋や貯水池側にかからない） ----
+    // 階段室（上り口 e → 1 段目 b → 2 段目 t → 2 階の踊り場 l）。2 階建ての棟と図書館の吹き抜け室で使う
+    $stair = [];
+    $landings = [];
+    $entries = [];
+    $skip = [];
+
+    // ---- 1b. 無限図書館の吹き抜け室（3×4 の葉）：外周 1 マスの 1F と、その上の手すり付き側廊 2F（壁で囲まれた階段室で上がる）。
+    //          中央の 1×2 マスは吹き抜けで、頭上に 3F〜8F の本棚の層（視覚だけ。three_world.js が描く）が積み重なる ----
+    $atriums = [];
+    $atVoid = [];
+    if ($area === 'library') {
+        $cands = [];
+        foreach ($leaves as $id => [$x, $z, $w, $d]) {
+            if (!(($w === 3 && $d === 4) || ($w === 4 && $d === 3))) {
+                continue;
+            }
+            $ok = true;
+            for ($zz = $z - 1; $zz <= $z + $d && $ok; $zz++) {
+                for ($xx = $x - 1; $xx <= $x + $w && $ok; $xx++) {
+                    if ($inReserved($xx, $zz)) {
+                        $ok = false;
+                    }
+                }
+            }
+            if ($ok) {
+                $cands[] = $id;
+            }
+        }
+        foreach ($cands as $k => $id) {
+            if (count($atriums) >= 4 || ($k > 0 && $rnd(100) >= 55)) {
+                continue;   // 区画に 1〜4 室（候補があれば最低 1 室）
+            }
+            [$x, $z, $w, $d] = $leaves[$id];
+            if ($w === 3) {
+                $col = $x + ($rnd(2) ? 0 : 2);
+                $dir = $rnd(2) ? 'S' : 'N';
+                $line = [[$col, $z], [$col, $z + 1], [$col, $z + 2], [$col, $z + 3]];
+                $voids = [[$x + 1, $z + 1], [$x + 1, $z + 2]];
+            } else {
+                $row = $z + ($rnd(2) ? 0 : 2);
+                $dir = $rnd(2) ? 'E' : 'W';
+                $line = [[$x, $row], [$x + 1, $row], [$x + 2, $row], [$x + 3, $row]];
+                $voids = [[$x + 1, $z + 1], [$x + 2, $z + 1]];
+            }
+            if ($dir === 'N' || $dir === 'W') {
+                $line = array_reverse($line);
+            }
+            [$e, $b, $t, $l] = array_map(fn($p) => $p[0] + $p[1] * $R, $line);
+            $type[$id] = 'lib_atrium';
+            $hgt[$id] = DECK_CEIL;
+            $sid = 3000 + count($landings);
+            $type[$sid] = 'shaft';
+            $hgt[$sid] = SHAFT_H;
+            $skip[$sid] = true;
+            foreach ([$b, $t] as $c) {
+                $leafOf[$c] = $sid;
+                unset($cellH[$c]);
+            }
+            $stair[$b] = [$dir, 0];
+            $stair[$t] = [$dir, 1];
+            $landings[] = [$l, $t];
+            $entries[] = [$e, $b];
+            $vi = [];
+            foreach ($voids as [$vx, $vz]) {
+                $i = $vx + $vz * $R;
+                $cellH[$i] = LIB_ATRIUM_TOP;
+                $atVoid[$i] = count($atriums);
+                $vi[] = $i;
+            }
+            unset($dead[$id]);
+            $atriums[] = ['x' => $x, 'z' => $z, 'w' => $w, 'd' => $d, 'voids' => $vi, 'shaft' => [$b, $t]];
+        }
+    }
+
+    // ---- 2. 2 階建ての棟（矩形。外周 1 マスは手作りの部屋や貯水池側にかからない）。図書館は吹き抜け室の側廊だけが 2 階 ----
     $block = null;
-    for ($try = 0; $try < 110 && $block === null; $try++) {
+    for ($try = 0; $area !== 'library' && $try < 110 && $block === null; $try++) {
         $span = max(3, 10 - intdiv($try, 10));
         $w = ($try >= 75 ? 6 : 7) + $rnd($span);   // 狭い区画では最後に 6 マス四方も試す
         $d = ($try >= 75 ? 6 : 7) + $rnd($span);
@@ -515,10 +593,6 @@ function reg_build(int $seed, string $area, int $rx, int $rz, array $reserved = 
     }
 
     // ---- 3. 階段室（2 マス）：上り口 e → 1 段目 b → 2 段目 t → 2 階の踊り場 l。棟が広ければ 2 か所 ----
-    $stair = [];
-    $landings = [];
-    $entries = [];
-    $skip = [];
     if ($block !== null) {
         $want = $block['w'] * $block['d'] >= 140 ? 2 : 1;
         $taken = [];
@@ -725,11 +799,60 @@ function reg_build(int $seed, string $area, int $rx, int $rz, array $reserved = 
         }
         $u = ['leafOf' => $leafOf2, 'type' => $type2, 'wE' => $uE, 'wS' => $uS, 'deco' => $deco2, 'dead' => $dead2,
               'first' => $first2, 'landing' => array_column($landings, 0)];
+    } elseif ($atriums) {
+        // 図書館の側廊 2F：吹き抜け室ごとに外周のマス（階段室の 2 マスを除く）が 1 つの葉 'gallery'。
+        // 吹き抜けの側は壁なし（手すり。void で区別）、室の外・階段室の側は壁、踊り場と階段室の 2 段目の間だけ開ける
+        $leafOf2 = array_fill(0, $N, -1);
+        $type2 = [];
+        $void2 = [];
+        foreach ($atriums as $n => $A) {
+            $type2[$n] = 'gallery';
+            for ($zz = $A['z']; $zz < $A['z'] + $A['d']; $zz++) {
+                for ($xx = $A['x']; $xx < $A['x'] + $A['w']; $xx++) {
+                    $i = $xx + $zz * $R;
+                    if (in_array($i, $A['voids'], true)) {
+                        $void2[$i] = $n;
+                    } elseif (!in_array($i, $A['shaft'], true)) {
+                        $leafOf2[$i] = $n;
+                    }
+                }
+            }
+        }
+        $open2 = fn(int $a, int $b): bool => $leafOf2[$a] >= 0
+            ? ($leafOf2[$a] === $leafOf2[$b] || ($void2[$b] ?? -1) === $leafOf2[$a])
+            : ($leafOf2[$b] >= 0 && ($void2[$a] ?? -1) === $leafOf2[$b]);
+        $uE = array_fill(0, $N, true);
+        $uS = array_fill(0, $N, true);
+        for ($i = 0; $i < $N; $i++) {
+            if ($i % $R < $R - 1) {
+                $uE[$i] = !$open2($i, $i + 1);
+            }
+            if (intdiv($i, $R) < $R - 1) {
+                $uS[$i] = !$open2($i, $i + $R);
+            }
+        }
+        foreach ($landings as [$l, $t]) {
+            [$o, $dir] = reg_edge($l, $t);
+            if ($dir === 'E') {
+                $uE[$o] = false;
+            } else {
+                $uS[$o] = false;
+            }
+        }
+        $first2 = [];
+        foreach ($leafOf2 as $i => $id) {
+            if ($id >= 0 && !isset($first2[$id])) {
+                $first2[$id] = $i;
+            }
+        }
+        $u = ['leafOf' => $leafOf2, 'type' => $type2, 'wE' => $uE, 'wS' => $uS, 'deco' => [], 'dead' => [],
+              'first' => $first2, 'landing' => array_column($landings, 0), 'void' => $void2];
     }
 
     $st2 = ['leafOf' => $leafOf, 'type' => $type, 'h' => $hgt, 'cellH' => $cellH, 'wE' => $wE, 'wS' => $wS, 'deco' => $deco,
             'pillars' => $pillars, 'guide' => $guide, 'spots' => $spots, 'silent' => $silent, 'tut' => [], 'locked' => $locked,
-            'dead' => $dead, 'stair' => $stair, 'entries' => array_column($entries, 0), 'block' => $block, 'u' => $u, 'nextId' => 5000];
+            'dead' => $dead, 'stair' => $stair, 'entries' => array_column($entries, 0), 'block' => $block, 'u' => $u, 'nextId' => 5000,
+            'atriums' => $atriums, 'atVoid' => $atVoid];
     // ---- 8. 手作りの部屋の上書き ----
     if ($override) {
         $override($st2);
@@ -834,7 +957,10 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
                 }
                 break;
             case 'library':
-                if ($t === 'aisle') {
+                if ($t === 'gallery') {
+                    // 吹き抜けを見下ろす側廊：外側の壁は本棚（3D の棚）。ところどころ額縁と開いたままの本
+                    $p = $anyWall ? ($r < 14 ? 'painting' : ($r < 24 ? 'open_book' : null)) : null;
+                } elseif ($t === 'aisle') {
                     $p = $anyWall ? ($r < 14 ? 'shelf_book' : ($r < 28 ? 'painting' : null)) : ($r < 12 ? 'open_book' : null);
                 } elseif ($t === 'reading') {
                     $p = $anyWall ? ($r < 22 ? 'shelf_book' : ($r < 36 ? 'painting' : null)) : ($r < 22 ? 'reading_desk' : ($r < 36 ? 'open_book' : ($r < 42 ? 'chair' : null)));
@@ -868,6 +994,15 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
     }
     $noVisual = !vis_props_allowed($area, false, false);
     $props = $p === null ? [] : [$p];
+    // 図書館の側廊：吹き抜けに面した辺（壁なし）に手すり
+    $rail = [];
+    if (isset($U['void'])) {
+        foreach (['N' => -$R, 'S' => $R, 'W' => -1, 'E' => 1] as $dir => $off) {
+            if (!$walls[$dir] && isset($U['void'][$i + $off])) {
+                $rail[$dir] = true;
+            }
+        }
+    }
     if ($noVisual) {
         $props = vis_strip($props);
     }
@@ -892,6 +1027,7 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
         'walls'     => $walls,
         'steps'     => (object)[],
         'edges'     => (object)$edges,
+        'rail'      => (object)$rail,
         'silent'    => false,
         'props'     => $props,
         'interact'  => null,
