@@ -7,7 +7,8 @@
  * - 家具は汎用の受け口（FURN_SRC）：assets/models/ に GLB（bed_white / chair_wood / sofa_worn / cabinet_wood /
  *   plant_potted、既存の test_vending / desk / chair）があれば読み、無ければローポリの手続き家具（PROC）。
  *   どちらも部品（マテリアル）ごとの InstancedMesh で全台まとめて描画し、接地影と当たり判定を付ける。
- *   entity_amalgamation.glb があれば融合体の見た目に使う
+ *   融合体（敵）は entity_amalgamation.glb（家具の集合体の GLB。旧仮モデルの箱と光る目は廃止）。イントロの覗きと徘徊・追跡で同じ 1 体
+ *   捕まったあとは別エリアのスタート付近に bed_white.glb を 1 台置き、その上で目覚める（placeWakeBed）
  * - Level 0 は 24×24 セルの非対称建築（maze.php）：セルごとの天井高（2.5m / 3.2m / 吹き抜け 13.5m）、
  *   天井高の違う部屋の境目には段差の垂れ壁。吹き抜けは高さで白い霧に溶ける（addHeightFog）
  * - 辺の構造（ドア枠・縦半分が壁に埋まったドア・くぐれる低い壁穴・倉庫の鉄扉・覗くだけの壁穴・沈んだ扉・コンセント）、
@@ -2588,6 +2589,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         }
       }
     }
+    if (lv === 0) for (const s of wakeSolids) if (Math.abs(x - s.cx) < s.hx + PLAYER_R && Math.abs(z - s.cz) < s.hz + PLAYER_R) return true;
     return false;
   }
 
@@ -2694,32 +2696,25 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
 
   function setDogMode(on) {
     dogMode = on;
-    entityBody.material = on ? entityDogMat : entityMat;
     applyEntityLook();
   }
 
-  // ---- エンティティ（第1段階は仮の立体。第2段階で GLB 化） ----
+  // ---- 融合体（Amalgamation）：家具の集合体の GLB（assets/models/entity_amalgamation.glb）----
+  // イントロの覗き（app.js の updatePeek）と通常の徘徊・追跡（updateEntity）は、どちらもこの 1 体を setEntity で動かす。
+  // 原点は足元の中心（GLB の外接箱から合わせ直す）、実寸（高さ約 2.2m・幅 1.44m）のまま。乾いたマット質感にそろえる。
+  // 規制モード（Dog CEO）では犬の写真の板に差し替える（写真が読めないときは融合体のまま）
+  const ENTITY_URL = "entity_amalgamation.glb";
   const entity = new THREE.Group();
-  const entityMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.85 });
-  const entityDogMat = new THREE.MeshStandardMaterial({ color: 0xf9a8d4, roughness: 0.9 });
-  const entityBody = addBox(entity, entityMat, 0.9, 2.7, 0.55, 0, 1.35, 0);
-  const entityEye = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a }));
-  entityEye.position.set(0, 2.35, 0.3);
-  entity.add(entityEye);
   entity.visible = false;
   scene.add(entity);
-  // 融合体の GLB（entity_amalgamation.glb）があれば差し替える（高さ 2.7m に合わせる。規制モードでは従来の犬）
-  let entityModel = null;
+  let entityModel = null;     // 揺らぎアニメーションを掛ける中間のグループ（中に GLB の scene）
+  let entityLoaded = "";      // 読み込みの状態（検査用）：""（読み込み中）/ "glb" / "error"
   function applyEntityLook() {
-    const glb = !!entityModel && !dogMode;
     const dogPic = dogMode && !!dogPlane;
-    if (entityModel) entityModel.visible = glb;
+    if (entityModel) entityModel.visible = !dogPic;
     if (dogPlane) dogPlane.visible = dogPic;
-    entityBody.visible = !glb && !dogPic;
-    entityEye.visible = !glb && !dogMode;
   }
-  // 規制モードの巨大犬：Dog CEO API の写真を 2.8m の板にして、常にこちらを向かせる（読めなければピンクの箱）
+  // 規制モードの巨大犬：Dog CEO API の写真を 2.8m の板にして、常にこちらを向かせる
   let dogPlane = null;
   if (dogUrl) {
     loadImageTex(dogUrl).then((tex) => {
@@ -2732,14 +2727,29 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       applyEntityLook();
     });
   }
-  if (models?.includes("entity_amalgamation.glb")) {
-    gltfLoader.load(MODEL_BASE + "entity_amalgamation.glb", (g) => {
-      const box = new THREE.Box3().setFromObject(g.scene);
-      g.scene.scale.setScalar(2.7 / Math.max(0.1, box.max.y - box.min.y));
-      entityModel = g.scene;
+  if (hasModel(ENTITY_URL)) {
+    gltfLoader.load(MODEL_BASE + ENTITY_URL, (g) => {
+      const root = g.scene;
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      const ctr = box.getCenter(new THREE.Vector3());
+      root.position.set(-ctr.x, -box.min.y, -ctr.z);       // 足元の中心を原点へ
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.frustumCulled = false;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (m.isMeshStandardMaterial) { m.roughness = Math.max(m.roughness ?? 1, 0.8); m.metalness = Math.min(m.metalness ?? 0, 0.05); }
+        }
+      });
+      entityModel = new THREE.Group();
+      entityModel.name = "amalgamation";
+      entityModel.add(root);
       entity.add(entityModel);
+      entityLoaded = "glb";
       applyEntityLook();
-    }, undefined, (err) => console.warn("[three_world] entity_amalgamation.glb を読み込めません", err?.message || err));
+    }, undefined, (err) => { entityLoaded = "error"; console.warn(`[three_world] ${ENTITY_URL} を読み込めません`, err?.message || err); });
+  } else {
+    entityLoaded = "error";
   }
 
   function setEntity(visible, xPx, zPx) {
@@ -2747,6 +2757,50 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (!visible) return;
     entity.position.set(xPx * PX, 0, zPx * PX);
     entity.rotation.y = Math.atan2(camera.position.x - entity.position.x, camera.position.z - entity.position.z);
+  }
+  // 揺らぎ：家具の山がきしむように、ゆっくり傾いて沈む（足元は床から離さない）
+  function animateEntity(now) {
+    if (!entity.visible || !entityModel) return;
+    const t = now / 1000;
+    entityModel.rotation.set(Math.sin(t * 0.9) * 0.025, Math.sin(t * 0.37) * 0.06, Math.sin(t * 1.3 + 1.1) * 0.03, "YXZ");
+    entityModel.scale.set(1, 1 - (0.5 + 0.5 * Math.sin(t * 1.7)) * 0.025, 1);
+    entityModel.position.y = 0.02;   // 傾いても脚が床に沈まない
+  }
+
+  // ---- 捕まったあとに目覚めるベッド（bed_white.glb。別エリアのスタート付近の空いたセルに 1 台だけ置く） ----
+  let wakeBed = null;         // { anchor, solid }
+  const wakeSolids = [];      // blocked() が見る、セルに属さない当たり判定
+  function clearWakeBed() {
+    if (!wakeBed) return;
+    instancers.bed.remove(wakeBed.anchor);
+    scene.remove(wakeBed.anchor);
+    wakeSolids.length = 0;
+    wakeBed = null;
+  }
+  // 中心 (xPx, zPx)、ry（ラジアン。0 で長手が z 方向）
+  function placeWakeBed(xPx, zPx, ry) {
+    clearWakeBed();
+    const anchor = new THREE.Group();
+    anchor.position.set(xPx * PX, 0, zPx * PX);
+    anchor.rotation.y = ry;
+    scene.add(anchor);
+    anchor.updateMatrixWorld(true);
+    instancers.bed.add(anchor);
+    const [w, d] = FD.bed, co = Math.abs(Math.cos(ry)), si = Math.abs(Math.sin(ry));
+    const solid = { cx: xPx * PX, cz: zPx * PX, hx: (w * co + d * si) / 2 + 0.02, hz: (w * si + d * co) / 2 + 0.02 };
+    wakeSolids.push(solid);
+    wakeBed = { anchor, solid };
+  }
+  // 長方形（px・半幅）が什器の当たり判定と重ならないか（ベッドを置く場所を探すとき用）
+  function rectFree(xPx, zPx, hxPx, hzPx) {
+    const x = xPx * PX, z = zPx * PX, hx = hxPx * PX, hz = hzPx * PX;
+    const gx = Math.floor(x / CS), gz = Math.floor(z / CS);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      for (const s of solidsByCell.get(`${gx + dx},${gz + dz}`) || []) {
+        if (!s.off && !(s.lv || 0) && Math.abs(x - s.cx) < s.hx + hx && Math.abs(z - s.cz) < s.hz + hz) return false;
+      }
+    }
+    return true;
   }
 
   // ---- 天井照明プール：カメラに近い順に実ライトを割り当て ----
@@ -2813,6 +2867,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     animateDoors(dtr);
     animateElevators(dtr);
     animateGlitch(now);
+    animateEntity(now);
     sky.position.copy(camera.position);
     rippleMap.offset.set((now * 0.00002) % 1, (now * 0.000013) % 1);
     curtainLitMat.emissiveIntensity = 0.55 + Math.abs(Math.sin(now * 0.0071) * Math.sin(now * 0.0023)) * 0.9 + (Math.random() < 0.05 ? 0.6 : 0);
@@ -2871,6 +2926,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
 
   // エリアの入れ替え：展開中のセルをすべて外し、扉の状態も忘れる（新しいエリアの同じ座標に持ち越さない）
   function resetWorld() {
+    clearWakeBed();
     for (const key of [...mounted.keys()]) unmountCell(key);
     doorOpen.clear();
     elevOpen.clear();
@@ -2883,7 +2939,23 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
     setPower, setLightSwitch, setGravityQuat, setWeatherFog, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
-    setElevatorFloor, setPlateText, resetWorld,
+    setElevatorFloor, setPlateText, resetWorld, placeWakeBed, rectFree,
+    // 検査用：融合体の読み込み状態と見た目、目覚めのベッド
+    entityInfo: () => {
+      let meshes = 0, eyes = 0;
+      entity.traverse((o) => {
+        if (!o.isMesh) return;
+        meshes++;
+        // 旧仮モデルの「黄色く光る目」（自発光・黄色の球）が残っていないか
+        const m = o.material;
+        if (o.geometry?.type === "SphereGeometry" || (m?.isMeshBasicMaterial && m.color?.getHex() === 0xfef08a)) eyes++;
+      });
+      const box = entityModel ? new THREE.Box3().setFromObject(entityModel) : null;
+      return { loaded: entityLoaded, visible: entity.visible, meshes, eyes, dogPlane: !!dogPlane?.visible,
+        pos: entity.position.toArray(), size: box ? box.getSize(new THREE.Vector3()).toArray().map((v) => +v.toFixed(2)) : null,
+        minY: box ? +box.min.y.toFixed(3) : null, bedSource: instancers.bed.source(),
+        wakeBed: wakeBed ? { x: wakeBed.anchor.position.x / PX, z: wakeBed.anchor.position.z / PX, ry: wakeBed.anchor.rotation.y } : null };
+    },
     pressElevator() { elevPressedAt = performance.now(); },
     rendererInfo: () => ({ powerPreference: renderer.getContext().getContextAttributes()?.powerPreference ?? null, fogNear: scene.fog.near, fogFar: scene.fog.far,
       cam: camera.position.toArray(), quat: camera.quaternion.toArray(),

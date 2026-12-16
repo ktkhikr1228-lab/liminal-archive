@@ -735,8 +735,40 @@ import { createWorld, STAIR } from "./three_world.js";
       camX = 0.5 * CS; camZ = 0.55 * CS; camYaw = 180; camPitch = 0;
       posY = 0; velY = 0; airborne = false;
       resetGravity();
+      // 捕まったとき：スタート付近の空いたセルの白いベッド（bed_white.glb）の上で目を覚まし、横へ降りて立つ
+      if (kind === "caught") {
+        const spot = findWakeSpot();
+        if (spot) {
+          world.placeWakeBed(spot.bedX, spot.bedZ, spot.ry);
+          trans.bed = spot;
+          camX = spot.standX; camZ = spot.standZ; camYaw = spot.yaw;
+        }
+      }
       trans.loaded = true;
     }, kind === "fall" ? 900 : 1400);
+  }
+  // 目覚めのベッドを置く場所：セル (0,0) から近い順に、置き物の無い普通のセル（かご・階段・2 階の階段室・柱・床の穴を除く。プールの足首までの水の中は可）。
+  // ベッド（1.0×2.0m）がセルの壁の内側に収まって什器と重ならず、ベッドの横（長辺から 1.1m）に立てる向きを選ぶ
+  const BED_HALF = { w: 50, d: 100 };
+  function findWakeSpot() {
+    const list = [...cellMap.values()].filter((c) => Math.abs(c.gx) <= 4 && Math.abs(c.gz) <= 4 && c.zone !== "cab"
+      && !c.stair && c.up?.kind !== "shaft" && !(c.props || []).length && !c.interact && !c.pillar)
+      .sort((a, b) => Math.hypot(a.gx, a.gz - 1) - Math.hypot(b.gx, b.gz - 1));
+    for (const c of list) {
+      const x = (c.gx + 0.5) * CS, z = (c.gz + 0.5) * CS;
+      for (const along of ["z", "x"]) {
+        const hx = along === "z" ? BED_HALF.w : BED_HALF.d, hz = along === "z" ? BED_HALF.d : BED_HALF.w;
+        if (!world.rectFree(x, z, hx + 10, hz + 10)) continue;
+        for (const side of [1, -1]) {
+          const sx = along === "z" ? x + side * 110 : x, sz = along === "z" ? z : z + side * 110;
+          if (!canStand(sx, sz, 0)) continue;
+          // 立つ位置はベッドの横。ベッドを背にして部屋の方を向く
+          const yaw = along === "z" ? (side > 0 ? 90 : 270) : (side > 0 ? 180 : 0);
+          return { bedX: x, bedZ: z, ry: along === "z" ? 0 : Math.PI / 2, standX: sx, standZ: sz, yaw, cell: `${c.gx},${c.gz}` };
+        }
+      }
+    }
+    return null;
   }
   function updateTransition(now) {
     if (!trans) return;
@@ -763,11 +795,18 @@ import { createWorld, STAIR } from "./three_world.js";
     if (phase === "wake") {
       if (now < trans.wakeAt) return;
       if (blackout?.classList.contains("on")) { blackout.classList.remove("on"); eyelids?.classList.remove("shut"); eyelids?.classList.add("opening"); }
-      // 床に倒れた姿勢（目の高さ 0.3m・天井を見上げる）から起き上がる
+      // 床に倒れた姿勢（目の高さ 0.3m・天井を見上げる）から起き上がる。
+      // 捕まったときはベッドの上（目の高さ 0.85m）に仰向けで目を開け、身を起こしてベッドの横へ降りる
       const k = Math.min(1, (now - trans.wakeAt) / 2600);
       const e = 1 - Math.pow(1 - k, 3);
-      const lie = 1.3 * (1 - e);
-      world.setCamera(camX, camZ, camYaw, 70 * (1 - e), 0, 0, lie);
+      const bed = trans.bed;
+      if (bed) {
+        const m = Math.min(1, Math.max(0, (k - 0.35) / 0.65)), em = ease(m);
+        world.setCamera(lerp(bed.bedX, camX, em), lerp(bed.bedZ, camZ, em), camYaw, 70 * (1 - e), 0, 0, 0.75 * (1 - em));
+      } else {
+        const lie = 1.3 * (1 - e);
+        world.setCamera(camX, camZ, camYaw, 70 * (1 - e), 0, 0, lie);
+      }
       viewport.style.filter = k < 1 ? `blur(${(1 - e) * 5}px)` : "";
       if (k >= 1) {
         eyelids?.classList.remove("opening");
@@ -1226,7 +1265,8 @@ import { createWorld, STAIR } from "./three_world.js";
   const playDing = () => { tone(1320, 1310, 0.12, 0.005, 1.2); setTimeout(() => tone(1050, 1045, 0.1, 0.005, 1.3), 260); };
   const playPage = () => burst(3000, 0.8, 0.08, 0.02, 0.18, "highpass");
   const playFall = () => { burst(400, 0.6, 0.5, 0.05, 1.0, "lowpass"); tone(220, 40, 0.3, 0.05, 1.0, "sawtooth"); };
-  const playCaught = () => { tone(55, 32, 0.9, 0.02, 1.6, "sawtooth"); burst(180, 0.8, 0.7, 0.01, 1.2, "lowpass"); };
+  // 捕まったとき：派手な音は鳴らさず、遠くで家具がきしむような低い音だけ
+  const playCaught = () => { tone(70, 48, 0.12, 0.25, 1.8, "sine"); burst(160, 0.9, 0.08, 0.2, 1.4, "lowpass"); };
   function playMotor(sec = 4.5) {
     if (!audioCtx) return;
     const t = audioCtx.currentTime;
@@ -1385,6 +1425,7 @@ import { createWorld, STAIR } from "./three_world.js";
     // ムービーを ms の時点で止める（null で再開）。輝度の実測用
     freezeMovie(ms) { if (phase !== "intro") return; if (!movie) startMovie(); if (ms == null) { movie.t0 = performance.now() - movie.freeze; delete movie.freeze; } else movie.freeze = ms; },
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
+    findWakeSpot,
     setStamina(v) { stamina = v; exhausted = v <= 1; },
   };
 

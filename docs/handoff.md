@@ -10,6 +10,14 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-16 融合体を実モデル（entity_amalgamation.glb）へ差し替え・捕獲後はベッドの上で目覚める
+- **GLB の取り込み**：`C:\Users\katao\Dev\_glb_staging\output\` から `entity_amalgamation.glb`（1.56MB・17,486 三角形・1.44×1.44×2.20m・原点は足元の中心）と、駐車場改修用の `car_sedan.glb`・`car_dented.glb`・`car_van.glb`（前方 −Z・原点は底面。まだどこにも置いていない）を `backrooms/assets/models/` へ。`SOURCES.md` に自作モデルの表を追加
+- **融合体**（`three_world.js`）：旧仮モデル（黒い箱＋黄色く光る球の目、規制モード用のピンクの箱）を削除。GLB を外接箱から足元の中心に合わせ直し、実寸（高さ約 2.2m）のまま。マテリアルは roughness ≥ 0.8・metalness ≤ 0.05 の乾いたマット質感にそろえる。`animateEntity` で家具の山がきしむような小さな傾き・沈み込み（足元は 2cm 浮かせて床に沈まない）。イントロの覗き（`updatePeek`）と徘徊・追跡（`updateEntity`）は同じ 1 体を `setEntity` で動かす。規制モードは Dog CEO の写真の板に切り替え（写真が読めないときは融合体のまま）
+- **捕獲**（`app.js`）：暗転は従来どおり 0.9 秒のゆっくりしたフェード（ゲームオーバー画面なし）。音は低いサイン波とかすかなノイズだけに弱めた（旧：大きめのノコギリ波）。別のランダムなエリアを読み込んだあと、`findWakeSpot()` がセル (0,0) 付近の置き物の無いセルに `bed_white.glb` を 1 台置く場所（壁の内側・什器と重ならない）と、その横 1.1m の立てる位置（`canStand`）を選び、`world.placeWakeBed` で置く（当たり判定は `wakeSolids`、`resetWorld` で片付く）。目覚めはベッドの上（目の高さ 0.85m・天井を見上げる）から身を起こしてベッドの横へ降りる。床の穴に落ちたときの目覚めは従来どおり床
+- 検査用に `world.entityInfo()`（読み込み状態・メッシュ数・旧い目の数・外接箱・ベッド）と、デバッグ API の `findWakeSpot` を追加
+- 実測（ヘッドレス Chrome）：`entity_amalgamation.glb`・`bed_white.glb` とも HTTP 200、HTTP 400 以上 0 件・コンソールエラー 0。イントロのスイッチ前は東の出入口（x 14.4m, z −5.6m）に表示され、[E] で点灯すると消える。徘徊時も GLB（20 メッシュ、外接箱 約 1.45×2.2×1.47m、最下点 0.003〜0.022m）で、黄色い目は 0。捕獲 6 回（→ parking・hospital・dreamcore・hospital・dreamcore・library）すべてベッドの横 110px に立ち、`blocked()` false・`canStand` true、ベッドの中心は blocked。プールを含む 6 エリアすべてで目覚めの場所が見つかる
+- 範囲外（触っていない）：ゲーム台のセレクタ、各エリアの地形改修、車の配置
+
 ### 2026-12-16 Web API 層：屋内共通 7 API・配置の除外ルール・図書館のどの本棚でも青空文庫
 - **7 API の共通プール**（`api_visuals.php?list=1`）：既存 5 種（Met・国土地理院 `gazo1`・Open Library・NASA・Commons）に **Cleveland Museum of Art**（`openaccess-api.clevelandart.org`、CC0 の作品の `images.web`、画像は `openaccess-cdn.clevelandart.org`）と **GBIF**（`api.gbif.org/v1/occurrence/search`、画像付き標本でメディアのライセンスが CC0／PD のものだけ。画像は機関ごとにホストがばらばらなので GBIF の画像キャッシュ `api.gbif.org/v1/image/cache/fit-in/500x/occurrence/{key}/media/{md5(identifier)}` に寄せて許可リストを 1 ホストにした）を追加。どちらもプロキシ・ファイルキャッシュ経由、通信エラー時だけ HTTP 200 の文字化けフォールバック（従来どおり）
 - **検索結果のキャッシュの不具合を修正**：Commons は混雑時に HTTP 200 のまま `{"error":{"code":"cirrussearch-too-busy-error"}}` を返し、それを 6 時間キャッシュしていた（Commons が丸 1 日 0 件になる）。`vis_json()` でエラー本文・結果 0 件はキャッシュを捨て、翌日の検索語で 1 回だけやり直す（Cleveland・GBIF・Open Library・NASA も同じ関数）。GBIF の検索語は CC0 画像の多い分類群（Lepidoptera・Aves・Pteridophyta・Coleoptera）だけ
