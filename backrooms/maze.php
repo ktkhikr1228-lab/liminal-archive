@@ -336,9 +336,11 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         // 行き止まりの小部屋：奥に家具や額縁だけ
         $r = $h % 100;
         if ($anyWall) {
-            $props[] = $r < 30 ? 'painting' : ($r < 48 ? 'sofa' : ($r < 62 ? 'cabinet' : ($r < 74 ? 'plant' : ($r < 82 ? 'desk' : ($r < 90 ? 'board' : 'chair')))));
+            $props[] = $r < 40 ? 'painting' : ($r < 54 ? 'sofa' : ($r < 66 ? 'cabinet' : ($r < 76 ? 'plant' : ($r < 84 ? 'desk' : ($r < 92 ? 'board' : 'chair')))));
         } elseif ($r < 12) {
             $props[] = 'chair';
+        } elseif ($r < 30) {
+            $props[] = 'open_book';           // 床に開いたまま落ちている本
         }
     } elseif ($stairCenter) {
         $props[] = 'stairwell';
@@ -358,8 +360,10 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         $r = $h % 1000;
         $inRoom = $t === 'room' || $t === 'low';
         if ($t === 'corr' || $t === 'scale') {
-            if ($anyWall && $r < 60 && $wh < FOG_TOP_H) {
+            if ($anyWall && $r < 140 && $wh < FOG_TOP_H) {
                 $props[] = 'painting';
+            } elseif ($r >= 140 && $r < 190 && $wh < FOG_TOP_H && !$tutCell && $guide === null) {
+                $props[] = 'open_book';
             }
         } elseif ($anyWall) {
             // 壁際：生活家具が中心（全体の 4 割弱。空きの多さもリミナルさのうち）
@@ -373,19 +377,21 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
                 $props[] = 'bed';
             } elseif ($r >= 230 && $r < 270) {
                 $props[] = 'desk';
-            } elseif ($r >= 270 && $r < 340) {
+            } elseif ($r >= 270 && $r < 400) {
                 $props[] = 'painting';
-            } elseif ($r >= 340 && $r < 356 && !$tutCell) {
+            } elseif ($r >= 400 && $r < 416 && !$tutCell) {
                 $props[] = 'vending';
                 $interact = $vend;
-            } elseif ($r >= 356 && $r < 376 && !$tutCell) {
+            } elseif ($r >= 416 && $r < 436 && !$tutCell) {
                 $props[] = 'door_fake';       // 開けると 15cm 奥が壁 / 1 畳の観葉植物部屋
-            } elseif ($r >= 376 && $r < 392) {
+            } elseif ($r >= 436 && $r < 452) {
                 $props[] = 'furn_sunk';       // 壁や床にめり込んだ家具
-            } elseif ($r >= 392 && $r < 402) {
+            } elseif ($r >= 452 && $r < 462) {
                 $props[] = 'window_ruin';
-            } elseif ($r >= 402 && $r < 420 && $wh < FOG_TOP_H) {
+            } elseif ($r >= 462 && $r < 492 && $wh < FOG_TOP_H) {
                 $props[] = 'board';           // 掲示板（ビジュアル API の写真が 1 枚貼ってある）
+            } elseif ($r >= 492 && $r < 540 && $wh < FOG_TOP_H && !$tutCell) {
+                $props[] = 'open_book';       // 壁際の床に開いたまま落ちている本
             }
         } elseif ($guide === null && !$tutCell) {
             // 部屋の真ん中：異常配置
@@ -407,6 +413,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
                 $interact = ['kind' => 'arcade', 'label' => '[E] ' . $term['name'] . ' を覗き込む', 'term' => $term];
             } elseif ($r >= 86 && $r < 92 && $wh < FOG_TOP_H) {
                 $props[] = 'floor_hole';      // 床の穴：落ちると別の階で目を覚ます
+            } elseif ($r >= 92 && $r < 140 && $wh < FOG_TOP_H) {
+                $props[] = 'open_book';       // 部屋の真ん中に開いたまま落ちている本
             }
         }
     }
@@ -440,12 +448,18 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         $interact = ['kind' => 'elevator_in', 'label' => '[E] ▲ ボタンを押す'];
     } elseif ($kindOf === 'steel_door') {
         $interact = ['kind' => 'steel_door', 'label' => '[E] 重い鉄扉を開ける'];
+    } elseif ($kindOf === 'open_book' && $interact === null) {
+        $interact = ['kind' => 'book', 'label' => '[E] 床の本を拾って読む'];
     }
 
     $warehouse = $t === 'warehouse' || ($t === 'shaft' && l0_is_warehouse($gx, $gz));
     $fogTop = $wh >= FOG_TOP_H;
-    if ($fogTop || $warehouse) {
-        $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
+    $noVisual = $warehouse || $t === 'cab' || !vis_props_allowed('lobby', false, $fogTop);
+    if ($noVisual) {
+        if ($kindOf === 'open_book') {
+            $interact = null;
+        }
+        $props = vis_strip($props);   // 7 API の画像・本を使う置き物は置かない
     }
     return [
         'gx'        => $gx,
@@ -461,8 +475,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): array
         'isDoorway' => false,
         'zone'      => $fogTop && $t !== 'atrium' ? ($t === 'stair' ? 'stair' : 'scale_high') : $t,
         'fogTop'    => $fogTop,
-        // ビジュアル API の写真を置かない：天井の無い区画・地下倉庫
-        'noVisual'  => $fogTop || $warehouse,
+        // 7 API の画像・本を置かない：天井の無い区画・地下倉庫
+        'noVisual'  => $noVisual,
         // 2 階（棟の中だけ）：階段室は {kind: shaft}、それ以外は 2 階のセルの完全なデータ（kind: floor）
         'up'        => $up,
         'stair'     => $stairInfo === null ? null : ['dir' => $stairInfo[0], 'part' => $stairInfo[1]],

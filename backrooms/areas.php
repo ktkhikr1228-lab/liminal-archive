@@ -268,6 +268,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $id = 0;
     $book = ['kind' => 'book', 'label' => '[E] 本を開いて読む'];
     $shelfBook = ['kind' => 'book', 'label' => '[E] 棚から本を抜き出す'];
+    $floorBook = ['kind' => 'book', 'label' => '[E] 床の本を拾って読む'];
     $logBook = ['kind' => 'logbook', 'label' => '[E] 観測記録の棚から 1 冊抜き出す'];
 
     if (area_indoor($area) && !$cab) {
@@ -327,7 +328,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         } elseif ($r < 45 && !$nearSpawn) {
                             $props[] = 'log_shelf';
                             $interact = $logBook;
-                        } elseif ($r < 75) {
+                        } elseif ($r < 85) {
                             $props[] = 'painting';
                         }
                     }
@@ -338,7 +339,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                     } elseif ($r < 19 && !$nearSpawn) {
                         $props[] = 'log_shelf';
                         $interact = $logBook;
-                    } elseif ($r < 25 && $wh < FOG_TOP_H) {
+                    } elseif ($r < 34 && $wh < FOG_TOP_H) {
                         $props[] = 'painting';
                     }
                 } else {
@@ -348,7 +349,10 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         $interact = $book;
                     } elseif ($r < $desk + 2 && !$nearSpawn) {
                         $props[] = 'floor_hole';
-                    } elseif ($r < $desk + 6) {
+                    } elseif ($r < $desk + 14 && $wh < FOG_TOP_H) {
+                        $props[] = 'open_book';   // 床に開いたまま落ちている本（[E] で拾って読む）
+                        $interact = $floorBook;
+                    } elseif ($r < $desk + 18) {
                         $props[] = 'chair';
                     }
                 }
@@ -408,6 +412,11 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                         $props[] = 'plant';
                     } elseif ($anyWall && $r < 30) {
                         $props[] = 'bench_long';
+                    } elseif ($anyWall && $r < 42) {
+                        $props[] = 'painting';
+                    } elseif (!$anyWall && $r < 36) {
+                        $props[] = 'open_book';
+                        $interact = $floorBook;
                     }
                 } elseif ($type === 'exam') {
                     if ($anyWall) {
@@ -421,17 +430,20 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                     }
                 } else {
                     // 長い細廊下
-                    if ($anyWall && $r < 10) {
+                    if ($anyWall && $r < 18) {
                         $props[] = 'painting';
-                    } elseif ($anyWall && $r < 16) {
+                    } elseif ($anyWall && $r < 24) {
                         $props[] = 'board';
-                    } elseif ($anyWall && $r < 20) {
+                    } elseif ($anyWall && $r < 28) {
                         $props[] = 'bench_long';
-                    } elseif ($r < 23 && !$nearSpawn) {
+                    } elseif ($r < 31 && !$nearSpawn) {
                         $props[] = 'floor_hole';
-                    } elseif ($r < 26) {
+                    } elseif ($r < 34) {
                         $props[] = 'door_free';
                         $interact = ['kind' => 'door', 'label' => '[E] 扉を開ける'];
+                    } elseif ($r < 42) {
+                        $props[] = 'open_book';
+                        $interact = $floorBook;
                     }
                 }
                 $props = array_values(array_filter($props));
@@ -489,9 +501,13 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
 
     $fogTop = $wh >= FOG_TOP_H;
-    $noVisual = $info['outdoor'] || $area === 'pool' || $fogTop;
+    // 7 API の画像・本を置かない：プール＋地下貯水池・屋外エリア・天井の無い（白い霧の）区画（vis_props_allowed）
+    $noVisual = $cab || !vis_props_allowed($area, $info['outdoor'], $fogTop);
     if ($noVisual) {
-        $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));   // 写真を使う什器は置かない
+        if (in_array('open_book', $props, true) && ($interact['kind'] ?? '') === 'book') {
+            $interact = null;
+        }
+        $props = vis_strip($props);
     }
     return [
         'gx'        => $gx,
@@ -507,7 +523,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
         'isDoorway' => false,
         'zone'      => $zone,
         'fogTop'    => $fogTop,
-        // ビジュアル API の写真を置かない：屋外・プールと貯水池（2 階も含む）・天井の無い（白い霧の）区画
+        // 7 API の画像・本を置かない：屋外・プールと貯水池（2 階も含む）・天井の無い（白い霧の）区画
         'noVisual'  => $noVisual,
         'inRoom'    => false,
         'level'     => 1,

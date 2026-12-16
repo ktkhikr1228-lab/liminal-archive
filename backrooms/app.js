@@ -7,6 +7,7 @@
  * - エリア：Level 0（固定のスタート）から、エレベーター（▲ だけ。表示は上がっていくのに地下へ降りている）・
  *   床の穴・融合体に捕まる、でランダムな別のエリアへ。穴と捕獲は暗転 → 目覚めの演出
  * - 無限図書館の本：青空文庫（api_book.php）・テスターの観測記録（api_log.php）。生成り紙の見開き、[E] / ESC で閉じる
+ *   図書館の壁はすべて本棚で、どの壁に向かっても [E] で青空文庫を 1 冊抜き出せる（shelfWallAhead）。床の開いた本も [E] で読む
  * - 観測記録：滞在時間・移動距離・疾走回数・異常区画での立ち止まり・融合体との接触・終了状態を自動で送る
  *   （定期送信＋タブを閉じたとき sendBeacon）。フリーテキストは無い
  * - 階段だけの吹き抜け：上っても下りても同じ踊り場に戻される
@@ -221,6 +222,26 @@ import { createWorld, STAIR } from "./three_world.js";
     return ALL_WALLS;
   }
   const wallsOf = (c, upper) => (upper ? upperWalls(c) : c.walls);
+  // 無限図書館の本棚の壁：視線の先（正面 ±60°）SHELF_REACH 以内に今いるセルの壁があれば、そのセルのキー
+  const SHELF_WALL = { kind: "book", label: "[E] 棚から本を抜き出す" };
+  const SHELF_REACH = 105;
+  function shelfWallAhead() {
+    if (area !== "library" || gravMode) return "";
+    const c = cellAt();
+    if (!c || c.biome !== "library") return "";
+    const upper = posY >= UPPER_Y;
+    if (upper && c.up?.kind !== "floor") return "";
+    if (!upper && posY > 150) return "";   // 階段の途中
+    const W = wallsOf(c, upper);
+    const rad = (camYaw * Math.PI) / 180, fx = Math.sin(rad), fz = -Math.cos(rad);
+    const lx = camX - c.gx * CS, lz = camZ - c.gz * CS;
+    let d = Infinity;
+    if (W.N && fz < -0.5) d = Math.min(d, lz / -fz);
+    if (W.S && fz > 0.5) d = Math.min(d, (CS - lz) / fz);
+    if (W.W && fx < -0.5) d = Math.min(d, lx / -fx);
+    if (W.E && fx > 0.5) d = Math.min(d, (CS - lx) / fx);
+    return d <= SHELF_REACH ? `${c.gx},${c.gz}` : "";
+  }
   // 足元の床の高さ（cm）：1 階の床・2 階の床（今の高さから届く場合だけ）・階段の段
   function groundAt(x, z, y) {
     const c = cellAt(x, z);
@@ -513,6 +534,11 @@ import { createWorld, STAIR } from "./three_world.js";
         const d = Math.hypot(at.x - camX, at.z - camZ);
         if (d < best) { best = d; activeInteract = c.interact; activeInteractKey = key; }
       }
+    }
+    // 無限図書館の壁はすべて本棚：ほかに手の届く対象が無ければ、正面の本棚の壁からどこでも [E] で青空文庫を 1 冊抜き出せる
+    if (!activeInteract) {
+      const shelfKey = shelfWallAhead();
+      if (shelfKey) { activeInteract = SHELF_WALL; activeInteractKey = shelfKey; }
     }
     if (interactPrompt) {
       const label = performance.now() < promptMsgUntil ? promptMsg : activeInteract ? interactLabel(activeInteract, activeInteractKey) : "";

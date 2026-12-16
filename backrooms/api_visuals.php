@@ -4,12 +4,15 @@ declare(strict_types=1);
 require_once __DIR__ . '/api_client.php';
 
 /**
- * 屋内の額縁・掲示板・モニター用のビジュアル画像（5 種の API の共通プール）。すべて API キー不要。
+ * 屋内の額縁・掲示板・モニター・床の開いた本に使うビジュアル画像（7 種の API の共通プール）。すべて無料・API キー不要。
  *   1. Metropolitan Museum of Art Collection API（パブリックドメインの作品 → primaryImageSmall）
- *   2. 国土地理院 地図タイル（1974〜78 年の空中写真 gazo1）
- *   3. Open Library Covers API（書籍の表紙）
- *   4. NASA Image and Video Library（images-api.nasa.gov）
- *   5. Wikimedia Commons API（古写真・建築写真。Public domain / CC0 のものだけ）
+ *   2. Cleveland Museum of Art Open Access API（CC0 の作品 → images.web）
+ *   3. GBIF Occurrence API（標本・博物画像。CC0 のメディアだけ。画像は GBIF の画像キャッシュ api.gbif.org から）
+ *   4. 国土地理院 地図タイル（1974〜78 年の空中写真 gazo1）
+ *   5. Open Library Covers API（書籍の表紙）
+ *   6. NASA Image and Video Library（images-api.nasa.gov）
+ *   7. Wikimedia Commons API（古写真・建築写真。Public domain / CC0 のものだけ）
+ * 置き場所は Level 0・無限図書館・歪な病院の屋内だけ（プール＋地下貯水池・屋外エリアには置かない。layout.php の vis_props_allowed）。
  *
  * ?list=1 … プールの一覧（JSON）。各ソースの検索結果はサーバーにキャッシュ（6 時間）し、取り直しに失敗したら古いキャッシュを返す。
  *           取り直しは 1 プロセスだけ（同時アクセスで外部 API を叩きすぎない）。
@@ -24,6 +27,8 @@ const VIS_ALLOWED = [
     'cyberjapandata.gsi.go.jp'  => '#^/xyz/gazo1/1[0-7]/\d{1,6}/\d{1,6}\.jpg$#',
     'covers.openlibrary.org'    => '#^/b/id/\d{1,12}-[ML]\.jpg$#',
     'archive.org'               => '#^/download/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.zip/\d{1,12}-[ML]\.jpg$#',
+    'openaccess-cdn.clevelandart.org' => '#^/[A-Za-z0-9.()_-]{1,40}/[A-Za-z0-9.()_-]{1,60}_web\.jpe?g$#i',
+    'api.gbif.org'              => '#^/v1/image/cache/fit-in/500x/occurrence/\d{1,12}/media/[0-9a-f]{32}$#',
     'images-assets.nasa.gov'    => '#^/image/[A-Za-z0-9_.-]+/[A-Za-z0-9_.~-]+\.jpe?g$#',
     'upload.wikimedia.org'      => '#^/wikipedia/commons/(thumb/)?[0-9a-f]/[0-9a-f]{2}/[^?\#]+\.(jpe?g|png)(/\d{2,4}px-[^?\#/]+)?$#i',
     'thumb.wikimedia.org'       => '#^/wikipedia/commons/thumb/[0-9a-f]/[0-9a-f]{2}/[^?\#]+\.(jpe?g|png)$#i',
@@ -79,6 +84,65 @@ function vis_met_items(string $q): array
     return $items;
 }
 
+/** クリーブランド美術館：CC0 で画像のある作品（web サイズの JPEG） */
+function vis_cleveland_items(string $q): array
+{
+    $d = vis_json('https://openaccess-api.clevelandart.org/api/artworks/?' . http_build_query([
+        'q' => $q, 'has_image' => 1, 'cc0' => 1, 'limit' => 30, 'fields' => 'id,title,images,share_license_status',
+    ]), fn($d) => !empty($d['data']));
+    $items = [];
+    foreach ((array)($d['data'] ?? []) as $a) {
+        $img = (string)($a['images']['web']['url'] ?? '');
+        if (($a['share_license_status'] ?? '') !== 'CC0' || !vis_allowed($img)) {
+            continue;
+        }
+        $items[] = ['src' => vis_proxy_url($img), 'title' => mb_substr((string)($a['title'] ?? ''), 0, 80), 'source' => 'The Cleveland Museum of Art'];
+    }
+    return $items;
+}
+
+/**
+ * GBIF：画像付きの標本記録から、メディア自体のライセンスが CC0 / パブリックドメインの画像だけを取る。
+ * 画像の置き場所は機関ごとにばらばらなので、GBIF の画像キャッシュ（occurrence キー＋識別子の MD5）経由で 1 ホストにまとめる
+ */
+function vis_gbif_items(string $q): array
+{
+    $d = vis_json('https://api.gbif.org/v1/occurrence/search?' . http_build_query([
+        'q' => $q, 'mediaType' => 'StillImage', 'basisOfRecord' => 'PRESERVED_SPECIMEN', 'license' => 'CC0_1_0', 'limit' => 40,
+    ]), fn($d) => !empty($d['results']));
+    $items = [];
+    foreach ((array)($d['results'] ?? []) as $r) {
+        $key = (int)($r['key'] ?? 0);
+        foreach ((array)($r['media'] ?? []) as $m) {
+            $id = (string)($m['identifier'] ?? '');
+            if ($key <= 0 || $id === '' || !str_starts_with((string)($m['format'] ?? ''), 'image/')
+                || !preg_match('#publicdomain|cc0#i', (string)($m['license'] ?? ''))) {
+                continue;
+            }
+            $img = sprintf('https://api.gbif.org/v1/image/cache/fit-in/500x/occurrence/%d/media/%s', $key, md5($id));
+            if (vis_allowed($img)) {
+                $items[] = ['src' => vis_proxy_url($img), 'title' => mb_substr((string)($r['scientificName'] ?? ''), 0, 80), 'source' => 'GBIF'];
+            }
+            break;   // 1 件の記録から 1 枚
+        }
+    }
+    return $items;
+}
+
+/**
+ * 検索 API の JSON（6 時間キャッシュ）。HTTP 200 でも本文がエラー（Commons の「検索が混雑中」など）や結果 0 件なら
+ * キャッシュを捨てて null（エラーを 6 時間覚えてしまわない）
+ */
+function vis_json(string $url, callable $hasResults): ?array
+{
+    $d = cached_json_stale($url, VIS_TTL);
+    if (!is_array($d) || isset($d['error']) || !$hasResults($d)) {
+        @unlink(CACHE_DIR . '/http_' . sha1($url) . '.json');
+        return null;
+    }
+    return $d;
+}
+
 function vis_proxy_url(string $u): string
 {
     return 'api_visuals.php?u=' . rawurlencode($u);
@@ -125,7 +189,26 @@ if (isset($_GET['list'])) {
         $pools['met'] = $metItems;
     }
 
-    // 2. 国土地理院 1974〜78 年の空中写真（主な都市の駅前。タイルの座標はあらかじめ計算済み）
+    // 2. クリーブランド美術館
+    // 1 つ目の検索語で取れなければ、翌日の語で 1 回だけやり直す
+    $clQ = ['interior', 'room', 'corridor', 'architecture', 'staircase', 'window', 'night'];
+    $clItems = vis_cleveland_items($pick($clQ, 4)) ?: vis_cleveland_items($pick($clQ, 5));
+    if ($clItems) {
+        $pools['cleveland'] = $clItems;
+    }
+
+    // 3. GBIF（標本・博物画像）
+    // 検索語は CC0 の画像が多い分類群だけ（蘭・菌類などは CC BY の画像ばかりで 0 件になる）
+    $gbQ = ['Lepidoptera', 'Aves', 'Pteridophyta', 'Coleoptera'];
+    $gbItems = vis_gbif_items($pick($gbQ, 5));
+    if (count($gbItems) < 6) {
+        $gbItems = array_merge($gbItems, vis_gbif_items($pick($gbQ, 6)));
+    }
+    if ($gbItems) {
+        $pools['gbif'] = $gbItems;
+    }
+
+    // 4. 国土地理院 1974〜78 年の空中写真（主な都市の駅前。タイルの座標はあらかじめ計算済み）
     foreach ([[58199, 25804, '東京・新宿'], [57434, 26024, '大阪・梅田'], [57686, 25920, '名古屋'], [58500, 24065, '札幌'],
               [56510, 26269, '福岡'], [57482, 25961, '京都'], [58414, 25218, '仙台'], [56881, 26092, '広島'],
               [58185, 25854, '横浜'], [57377, 26027, '神戸'], [58083, 25299, '新潟'], [57644, 25604, '金沢']] as [$x, $y, $name]) {
@@ -134,11 +217,11 @@ if (isset($_GET['list'])) {
         $pools['gsi'][] = ['src' => vis_proxy_url($img), 'title' => $name . '（1974〜78 年の空中写真）', 'source' => '国土地理院'];
     }
 
-    // 3. Open Library Covers
+    // 5. Open Library Covers
     $olQ = $pick(['hotel', 'architecture', 'office', 'library', 'swimming', 'hospital', 'parking'], 1);
-    $ol = cached_json_stale('https://openlibrary.org/search.json?' . http_build_query([
+    $ol = vis_json('https://openlibrary.org/search.json?' . http_build_query([
         'q' => $olQ, 'fields' => 'title,author_name,cover_i', 'limit' => 30,
-    ]), VIS_TTL);
+    ]), fn($d) => !empty($d['docs']));
     foreach (($ol['docs'] ?? []) as $d) {
         $cid = (int)($d['cover_i'] ?? 0);
         if ($cid <= 0) {
@@ -148,11 +231,11 @@ if (isset($_GET['list'])) {
             'title' => mb_substr((string)($d['title'] ?? ''), 0, 80), 'source' => 'Open Library'];
     }
 
-    // 4. NASA Image and Video Library
+    // 6. NASA Image and Video Library
     $nasaQ = $pick(['hallway', 'interior', 'laboratory', 'control room', 'corridor', 'hangar', 'clean room'], 2);
-    $nasa = cached_json_stale('https://images-api.nasa.gov/search?' . http_build_query([
+    $nasa = vis_json('https://images-api.nasa.gov/search?' . http_build_query([
         'q' => $nasaQ, 'media_type' => 'image', 'page_size' => 30,
-    ]), VIS_TTL);
+    ]), fn($d) => !empty($d['collection']['items']));
     foreach (($nasa['collection']['items'] ?? []) as $it) {
         $href = (string)($it['links'][0]['href'] ?? '');
         if (!vis_allowed($href)) {
@@ -161,15 +244,22 @@ if (isset($_GET['list'])) {
         $pools['nasa'][] = ['src' => vis_proxy_url($href), 'title' => mb_substr((string)($it['data'][0]['title'] ?? ''), 0, 80), 'source' => 'NASA'];
     }
 
-    // 5. Wikimedia Commons（Public domain / CC0 のファイルだけ）
+    // 7. Wikimedia Commons（Public domain / CC0 のファイルだけ）
     // 米国議会図書館の HABS（歴史的建造物調査）の写真はパブリックドメイン。建物の内部写真が多い
-    $wmQ = $pick(['Historic American Buildings Survey interior hallway', 'Historic American Buildings Survey interior lobby',
+    // Commons の検索は混み合うと HTTP 200 のままエラーを返す。そのときは翌日の語で 1 回だけやり直す
+    $wmQs = ['Historic American Buildings Survey interior hallway', 'Historic American Buildings Survey interior lobby',
         'Historic American Buildings Survey interior room', 'Historic American Buildings Survey stair hall',
-        'Historic American Buildings Survey interior corridor', 'LCCN interior empty room'], 3);
-    $wm = cached_json_stale('https://commons.wikimedia.org/w/api.php?' . http_build_query([
-        'action' => 'query', 'format' => 'json', 'generator' => 'search', 'gsrsearch' => $wmQ, 'gsrnamespace' => 6, 'gsrlimit' => 30,
-        'prop' => 'imageinfo', 'iiprop' => 'url|mime|extmetadata', 'iiurlwidth' => 640, 'iiextmetadatafilter' => 'LicenseShortName',
-    ]), VIS_TTL);
+        'Historic American Buildings Survey interior corridor', 'LCCN interior empty room'];
+    $wm = null;
+    foreach ([3, 4] as $salt) {
+        $wm = vis_json('https://commons.wikimedia.org/w/api.php?' . http_build_query([
+            'action' => 'query', 'format' => 'json', 'generator' => 'search', 'gsrsearch' => $pick($wmQs, $salt), 'gsrnamespace' => 6, 'gsrlimit' => 30,
+            'prop' => 'imageinfo', 'iiprop' => 'url|mime|extmetadata', 'iiurlwidth' => 640, 'iiextmetadatafilter' => 'LicenseShortName',
+        ]), fn($d) => !empty($d['query']['pages']));
+        if ($wm !== null) {
+            break;
+        }
+    }
     foreach (($wm['query']['pages'] ?? []) as $pg) {
         $ii = $pg['imageinfo'][0] ?? [];
         $lic = (string)($ii['extmetadata']['LicenseShortName']['value'] ?? '');
@@ -187,7 +277,7 @@ if (isset($_GET['list'])) {
     }
     unset($list);
     $items = [];
-    for ($k = 0; $k < 12 && count($items) < 40; $k++) {
+    for ($k = 0; $k < 12 && count($items) < 56; $k++) {
         foreach ($pools as $list) {
             if (isset($list[$k])) {
                 $items[] = $list[$k];

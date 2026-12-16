@@ -17,7 +17,7 @@
  * - 画質：自動（FPS が 35 未満の状態が続くと DPR 1 → Bloom オフ）/ 高 / 軽量
  * - 天井の蛍光灯は位置・向き・間隔に不規則さを入れ、一部を消灯・減光（数セル単位の暗い一角もできる）
  *   自販機は壁際かつ部屋の隅に寄せ、通路側に余裕を持たせる
- * - 屋内の額縁・掲示板・モニターは api_visuals.php の共通プール（Met・国土地理院・Open Library・NASA・Commons）を
+ * - 屋内の額縁・掲示板・モニター・床の開いた本は api_visuals.php の共通プール（Met・Cleveland・GBIF・国土地理院・Open Library・NASA・Commons）を
  *   同一オリジンのプロキシ経由で fetch。ART_SLOTS 枠に振り分け、読めない枠は文字化けのグリッチ画面にする
  * - GLB の無い什器（筐体・扉・誘導灯など）は原色の箱にせず、落ち着いた色の複数パーツで組む
  * - ロビー（Level 0）はクリーンな写真寄り：実写 PBR 4 マップ（assets/textures/lobby/）、ワールド座標 UV、
@@ -31,7 +31,8 @@
  *   エリアごとの床・壁・天井の質感（手続きテクスチャ）、屋外は空のドーム（グラデーション）、プールは 2 層の浅い水面。
  *   エレベーターのかご（どのエリアも同じ形。扉は左右に開く）・階数のプレート・階段だけの吹き抜け・床の穴
  * - 懐中電灯は無い。導入ムービー用に「電源」（setPower）：消灯 → スイッチで近い順に蛍光灯が点く
- * - 屋内の額縁・掲示板・モニターの写真は api_visuals.php の共通プール（5 種の API）。屋外・プール・天井の無い区画には置かない
+ * - 屋内の額縁・掲示板・モニター・床の開いた本の画像は api_visuals.php の共通プール（7 種の API）。
+ *   置くのは Level 0・無限図書館・歪な病院の屋内だけ（visualOK）。プール＋地下貯水池・屋外・天井の無い区画には置かない
  *
  * 座標系：app.js は CSS 時代の px 単位（1px = 1cm、y は下向き、床 y=+160px）。
  * ここでは 1 unit = 1m、y 上向き、床 y=0、目の高さ 1.6m に変換する。
@@ -1184,6 +1185,11 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     return null;
   }
   const firstWall = (c) => ["N", "S", "W", "E"].find((s) => c.walls[s]) || null;
+  // 屋内共通 7 API の画像・本（額縁・掲示板・モニター・受付・床の開いた本）を置いてよい区画か。
+  // サーバーの noVisual に加えて、描画側でもエリア・水・屋外・天井の無い区画を二重に確かめる（プール＋地下貯水池・屋外には一切出さない）
+  const VIS_AREAS = new Set(["lobby", "library", "hospital"]);
+  const visualOK = (c) => !c.noVisual && !c.outdoor && !c.water && !c.fogTop && VIS_AREAS.has(c.area)
+    && !["pool", "reservoir", "warehouse", "cab"].includes(c.biome);
   // 壁 side に沿って、直交する壁がある側（部屋の隅）へ寄せる量。通路側に余白を残すため
   const ALONG = { N: ["W", "E", 1, 0], S: ["W", "E", 1, 0], W: ["N", "S", 0, 1], E: ["N", "S", 0, 1] };
   function slideToCorner(c, side, f, halfW) {
@@ -1341,6 +1347,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
   }
   const subBox = (sub, mat, w, h, d, x, y, z) => addBox(sub, mat, w, h, d, x, y, z);
+  // 床の開いた本の表紙と活字
+  const bookCoverMat = new THREE.MeshStandardMaterial({ color: 0x5a2a1e, roughness: 0.75 });
+  const bookInkMat = new THREE.MeshStandardMaterial({ color: 0x4a443c, roughness: 0.9 });
 
   // エレベーター：▲ボタンと階数表示（1F）。押すと光り、稼働音だけ（次のステップで階層移動につなぐ）
   const elevBtnMat = new THREE.MeshStandardMaterial({ color: 0x1a1712, emissive: 0xffc27a, emissiveIntensity: 0.25, roughness: 0.4 });
@@ -1543,6 +1552,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     const solids = [];
     const anchors = [];
     let interactAt = null;   // [E] の反応位置（プロップの正面）。null ならセル中心
+    let vis = 0;             // 置いた 7 API の画像・本の数（検査用）
     const key = `${c.gx},${c.gz}`;
     // o：y（高さ）・rx / rz（傾き。YXZ 順）・quat（任意の向き）・s（拡縮）
     const addAnchor = (kind, x, z, ry, o = {}) => {
@@ -2076,11 +2086,38 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         rail(S.wx1, S.wx1 + 0.04, -S.run / 2 + 0.3, S.run / 2);
         rail(S.ux0, S.ux1, -S.run / 2 - 0.04, -S.run / 2);
         rail(S.wx0, S.wx1, S.run / 2, S.run / 2 + 0.04);
+      } else if (p === "open_book") {
+        // 床に開いたまま落ちている大判の本：左の頁に 7 API の画像（額縁と同じ枠のマテリアル）、右の頁に活字の行。[E] で拾って読む
+        if (!visualOK(c)) continue;
+        const side = firstWall(c);
+        const f = side ? wallFrame(c, side, WALL_T + 0.75)
+          : { x: cx + (rr(4) - 0.5) * 0.8, z: cz + (rr(6) - 0.5) * 0.8, ry: rr(8) * Math.PI * 2 };
+        const ry = f.ry + (rr(11) - 0.5) * 0.9;
+        const co = Math.cos(ry), si = Math.sin(ry);
+        const at = (u, v) => ({ x: f.x + u * co + v * si, z: f.z - u * si + v * co });
+        addBox(group, bookCoverMat, 0.68, 0.018, 0.46, f.x, 0.009, f.z, ry);
+        const L = at(-0.165, 0), R = at(0.165, 0);
+        addBox(group, M.paper, 0.32, 0.016, 0.43, L.x, 0.026, L.z, ry - 0.02);
+        addBox(group, M.paper, 0.32, 0.016, 0.43, R.x, 0.026, R.z, ry + 0.02);
+        const pl = new THREE.Mesh(unitPlane, paintingMats[(hc >>> 9) % ART_SLOTS]);
+        pl.scale.set(0.26, 0.34, 1);
+        pl.rotation.set(-Math.PI / 2, ry, 0, "YXZ");
+        pl.position.set(L.x, 0.0352, L.z);
+        pl.userData.keepUV = true;
+        group.add(pl);
+        for (let i = 0; i < 11; i++) {
+          const q = at(0.165, -0.17 + i * 0.034);
+          addBox(group, bookInkMat, i === 10 ? 0.14 : 0.25, 0.001, 0.009, q.x, 0.0347, q.z, ry);
+        }
+        addShadow(group, 0.9, 0.65, f.x, f.z, ry);
+        interactAt = { x: f.x, z: f.z };
+        vis++;
       } else if (p === "board" || p === "desk_monitor" || p === "reception" || p === "painting") {
-        // ビジュアル API の写真を使う什器（屋外・プール・天井の無い区画には置かない）
-        if (c.noVisual) continue;
+        // 7 API の写真を使う什器（プール＋地下貯水池・屋外・天井の無い区画には置かない）
+        if (!visualOK(c)) continue;
         const side = firstWall(c);
         if (!side) continue;
+        vis++;
         const slot = paintingMats[(hc >>> 9) % ART_SLOTS];
         if (p === "painting") {
           const f = wallFrame(c, side, WALL_T + 0.03);
@@ -2394,7 +2431,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (c.stair) buildStair(group, c, m, cellUV);
 
     const merged = mergeStatic(group);
-    return { group, lights, solids, anchors, merged, interactAt };
+    return { group, lights, solids, anchors, merged, interactAt, vis };
   }
 
   // セル内の静的メッシュ（床・壁・天井・仮プロップ）をマテリアルごとに 1 つへ結合する。
@@ -2849,7 +2886,10 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     setElevatorFloor, setPlateText, resetWorld,
     pressElevator() { elevPressedAt = performance.now(); },
     rendererInfo: () => ({ powerPreference: renderer.getContext().getContextAttributes()?.powerPreference ?? null, fogNear: scene.fog.near, fogFar: scene.fog.far,
-      cam: camera.position.toArray(), quat: camera.quaternion.toArray() }),
+      cam: camera.position.toArray(), quat: camera.quaternion.toArray(),
+      // 7 API の画像・本：置いた数（読み込み中のセル）と、画像の枠のマテリアルを使うシーン内のメッシュ数
+      visualProps: [...mounted.values()].reduce((n, b) => n + (b.vis || 0) + (b.upper?.vis || 0), 0),
+      visualMeshes: (() => { const set = new Set(paintingMats); let n = 0; scene.traverse((o) => { if (o.isMesh && set.has(o.material)) n++; }); return n; })() }),
     qualityState: () => ({ quality, autoStage, dpr: renderer.getPixelRatio(), bloom: bloomPass.enabled, fps: +fpsAvg.toFixed(1) }),
     three: {
       scene, camera, renderer, composer, bloomPass, sceneInfo: () => sceneInfo, artState, vendingCount: () => instancers.vending.count(),

@@ -23,6 +23,24 @@ const DECK_CEIL = 340;         // 2 階の下の 1 階の天井（床スラブ 2
 const UP_H = 300;              // 2 階の天井高（cm）
 const SHAFT_H = FLOOR_H + UP_H; // 階段室の天井（2 階の天井と同じ高さ）
 
+/**
+ * 屋内共通 7 API（api_visuals.php）の画像・本を使う置き物。置いてよいのは Level 0・無限図書館・歪な病院の
+ * 天井のある屋内だけ。プール＋地下貯水池（2 階も含む）・屋外エリア（駐車場・明るい家の通り／平野など）には一切置かない
+ */
+const VIS_PROPS = ['painting', 'board', 'desk_monitor', 'reception', 'open_book'];
+const VIS_AREAS = ['lobby', 'library', 'hospital'];
+
+function vis_props_allowed(string $area, bool $outdoor, bool $fogTop): bool
+{
+    return in_array($area, VIS_AREAS, true) && !$outdoor && !$fogTop;
+}
+
+/** 7 API の置き物を取り除く（置けない区画で使う） */
+function vis_strip(array $props): array
+{
+    return array_values(array_diff($props, VIS_PROPS));
+}
+
 /** エリアごとの生成パラメータ（maxSide / maxArea：部屋の大きさの上限。これを超える葉は必ず分ける） */
 function reg_params(string $area): array
 {
@@ -803,7 +821,7 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
         switch ($area) {
             case 'hospital':
                 if ($t === 'corr') {
-                    $p = $anyWall ? ($r < 10 ? 'painting' : ($r < 16 ? 'board' : ($r < 21 ? 'bench_long' : null))) : null;
+                    $p = $anyWall ? ($r < 16 ? 'painting' : ($r < 22 ? 'board' : ($r < 27 ? 'bench_long' : null))) : ($r < 10 ? 'open_book' : null);
                 } elseif ($t === 'ward') {
                     $p = $anyWall ? ($r < 55 ? 'bed_med' : ($r < 75 ? 'iv_stand' : ($r < 82 ? 'cabinet' : null))) : ($r < 20 ? 'iv_stand' : null);
                 } elseif ($t === 'exam') {
@@ -812,16 +830,16 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
                     $p = 'reception';
                 } else {
                     $p = !$anyWall ? ($r < 26 ? 'bench_long' : null)
-                        : ($r < 12 ? 'board' : ($corner && $r < 22 ? 'plant' : ($r < 30 ? 'bench_long' : ($r < 36 ? 'painting' : null))));
+                        : ($r < 12 ? 'board' : ($corner && $r < 22 ? 'plant' : ($r < 30 ? 'bench_long' : ($r < 44 ? 'painting' : null))));
                 }
                 break;
             case 'library':
                 if ($t === 'aisle') {
-                    $p = $anyWall ? ($r < 14 ? 'shelf_book' : ($r < 20 ? 'painting' : null)) : null;
+                    $p = $anyWall ? ($r < 14 ? 'shelf_book' : ($r < 28 ? 'painting' : null)) : ($r < 12 ? 'open_book' : null);
                 } elseif ($t === 'reading') {
-                    $p = $anyWall ? ($r < 22 ? 'shelf_book' : ($r < 28 ? 'painting' : null)) : ($r < 22 ? 'reading_desk' : ($r < 28 ? 'chair' : null));
+                    $p = $anyWall ? ($r < 22 ? 'shelf_book' : ($r < 36 ? 'painting' : null)) : ($r < 22 ? 'reading_desk' : ($r < 36 ? 'open_book' : ($r < 42 ? 'chair' : null)));
                 } else {
-                    $p = $anyWall ? ($r < 30 ? 'shelf_book' : ($r < 37 ? 'painting' : null)) : ($r < 6 ? 'chair' : null);
+                    $p = $anyWall ? ($r < 30 ? 'shelf_book' : ($r < 44 ? 'painting' : null)) : ($r < 14 ? 'open_book' : ($r < 20 ? 'chair' : null));
                 }
                 break;
             case 'pool':
@@ -836,22 +854,22 @@ function reg_up_cell(array $L, int $i, int $lx, int $lz, string $area, int $gx, 
                 break;
             default:
                 if ($t === 'corr') {
-                    $p = $anyWall ? ($r < 14 ? 'painting' : ($r < 18 ? 'cabinet' : null)) : null;
+                    $p = $anyWall ? ($r < 22 ? 'painting' : ($r < 26 ? 'cabinet' : null)) : ($r < 8 ? 'open_book' : null);
                 } elseif ($dead) {
-                    $p = $anyWall ? ($r < 30 ? 'painting' : ($r < 48 ? 'sofa' : ($r < 62 ? 'cabinet' : ($r < 74 ? 'plant' : ($r < 82 ? 'desk' : ($r < 90 ? 'board' : 'chair'))))))
-                        : ($r < 12 ? 'chair' : null);
+                    $p = $anyWall ? ($r < 40 ? 'painting' : ($r < 54 ? 'sofa' : ($r < 66 ? 'cabinet' : ($r < 76 ? 'plant' : ($r < 84 ? 'desk' : ($r < 92 ? 'board' : 'chair'))))))
+                        : ($r < 12 ? 'chair' : ($r < 26 ? 'open_book' : null));
                 } elseif ($anyWall) {
-                    $p = $corner && $r < 8 ? 'plant' : ($r < 18 ? 'sofa' : ($r < 26 ? 'cabinet' : ($r < 32 ? 'desk' : ($r < 41 ? 'painting'
-                        : ($t === 'low' && $r < 47 ? 'bed' : ($r < 51 ? 'board' : null))))));
+                    $p = $corner && $r < 8 ? 'plant' : ($r < 18 ? 'sofa' : ($r < 26 ? 'cabinet' : ($r < 32 ? 'desk' : ($r < 46 ? 'painting'
+                        : ($t === 'low' && $r < 52 ? 'bed' : ($r < 57 ? 'board' : null))))));
                 } else {
-                    $p = $r < 8 ? 'chair' : null;
+                    $p = $r < 8 ? 'chair' : ($r < 18 ? 'open_book' : null);
                 }
         }
     }
-    $noVisual = $area === 'pool';
+    $noVisual = !vis_props_allowed($area, false, false);
     $props = $p === null ? [] : [$p];
     if ($noVisual) {
-        $props = array_values(array_diff($props, ['painting', 'board', 'desk_monitor', 'reception']));
+        $props = vis_strip($props);
     }
     $hk = $h >> 8;
     return [

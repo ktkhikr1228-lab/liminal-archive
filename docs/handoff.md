@@ -10,6 +10,17 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-16 Web API 層：屋内共通 7 API・配置の除外ルール・図書館のどの本棚でも青空文庫
+- **7 API の共通プール**（`api_visuals.php?list=1`）：既存 5 種（Met・国土地理院 `gazo1`・Open Library・NASA・Commons）に **Cleveland Museum of Art**（`openaccess-api.clevelandart.org`、CC0 の作品の `images.web`、画像は `openaccess-cdn.clevelandart.org`）と **GBIF**（`api.gbif.org/v1/occurrence/search`、画像付き標本でメディアのライセンスが CC0／PD のものだけ。画像は機関ごとにホストがばらばらなので GBIF の画像キャッシュ `api.gbif.org/v1/image/cache/fit-in/500x/occurrence/{key}/media/{md5(identifier)}` に寄せて許可リストを 1 ホストにした）を追加。どちらもプロキシ・ファイルキャッシュ経由、通信エラー時だけ HTTP 200 の文字化けフォールバック（従来どおり）
+- **検索結果のキャッシュの不具合を修正**：Commons は混雑時に HTTP 200 のまま `{"error":{"code":"cirrussearch-too-busy-error"}}` を返し、それを 6 時間キャッシュしていた（Commons が丸 1 日 0 件になる）。`vis_json()` でエラー本文・結果 0 件はキャッシュを捨て、翌日の検索語で 1 回だけやり直す（Cleveland・GBIF・Open Library・NASA も同じ関数）。GBIF の検索語は CC0 画像の多い分類群（Lepidoptera・Aves・Pteridophyta・Coleoptera）だけ
+- **配置の除外ルール**：`layout.php` に `VIS_PROPS`（painting・board・desk_monitor・reception・open_book）・`VIS_AREAS`（lobby・library・hospital）・`vis_props_allowed()`・`vis_strip()`。Level 0（`maze.php`）・遷移先（`areas.php`）・2 階（`reg_up_cell`）の 3 か所とも同じ関数で、プール＋地下貯水池（2 階も）・屋外エリア・天井の無い区画・倉庫・かごから取り除く。描画側も `three_world.js` の `visualOK(c)`（noVisual・outdoor・water・fogTop・area・biome）で二重に確かめる
+- **出現率の引き上げ**（3 シード × 81×81 セル＋2 階、7 API の置き物の割合）：Level 0 9.4% → 18.5%、図書館 6.9% → 15.7%、病院 11.5% → 16.1%。プール・駐車場・dreamcore・culdesac は 0 のまま
+- **床の開いた本**（新プロップ `open_book`）：大判の本が床に開いたまま落ちている。左の頁に額縁と同じ 7 API の画像（`paintingMats` の枠）、右の頁に活字の行。1 階は `[E] 床の本を拾って読む` で青空文庫（2 階のセルは [E] 非対応のため見るだけ）
+- **図書館の本棚**：図書館の壁はすべて本棚なので、`app.js` の `shelfWallAhead()` で「今いるセルの壁が正面 ±60°・105cm 以内」なら `[E] 棚から本を抜き出す`（ほかに手の届く対象が無いときだけ。1 階と 2 階の床、重力回転中は無効）。本文は `api_book.php`（aozorahack の本文を CP932 → UTF-8、正常時に文字化け加工は無い）
+- 検査用に `world.rendererInfo()` に `visualProps`（読み込み中のセルに置いた 7 API の置き物の数）と `visualMeshes`（画像の枠のマテリアルを使うシーン内のメッシュ数）を追加
+- 実測：7 ソースとも `?list=1` に載り（Met 5・Cleveland 30・GBIF 31・国土地理院 12・Open Library 30・NASA 30・Commons 21）、各 2 枚のプロキシ画像が HTTP 200 `image/jpeg`。額縁 12 枠に 7 ソースすべてが表示。プール・駐車場・dreamcore・culdesac の 4 地点ずつで visualProps / visualMeshes とも 0、Level 0・病院・図書館は 73〜99。図書館の別々の本棚 4 か所（S・N・N・W の壁）から [E] で青空文庫の本文（ひらがなを含み文字化けの文字なし）、壁に背を向けると反応しない。コンソールエラー 0
+- 範囲外（触っていない）：ゲーム台 3 種のセレクタ、各エリアの地形改修、図書館の InstancedMesh 本棚・上層の本棚層
+
 ### 2026-12-16 全エリア共通の基盤：dGPU 指定・霧の最小化・Space ジャンプ・統一 up ベクトルの重力回転
 - **レンダラー**：`WebGLRenderer({ powerPreference: "high-performance" })`（RTX 3060 + Intel UHD で dGPU を選ばせる）。`world.rendererInfo()` で実際のコンテキスト属性・霧・カメラ姿勢を読める
 - **霧の最小化**：屋内の線形霧を 14〜33m → 24〜34m（24m までは霧なし。34m で閉じるのは VIEW_RADIUS の端のセルの出し入れを隠すためだけ）。地下貯水池の fogNear 12 → 24。
