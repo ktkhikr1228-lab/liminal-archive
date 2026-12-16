@@ -638,27 +638,46 @@ import { createWorld, STAIR } from "./three_world.js";
   }
 
   // ---- 導入ムービー ----
-  // 経路（px）：倉庫の奥 → 鉄扉の前 → くぐる → 背後で閉まる → 暗闇で振り返ってスイッチへ → 押す → 振り返る → 点灯
+  // スタート画面：閉店後のスーパー 1F バックヤード（地下倉庫の真上、床 3.6m）の、地下へ下りる階段の上。
+  // 経路（px）：階段を下りて地下倉庫へ → 奥の鉄扉の前 → くぐる（この瞬間から完全な暗闇）→ 背後で閉まって壁になる →
+  // 暗闇で振り返ってスイッチへ → 押す（この瞬間に Level 0 の蛍光灯が近い順に一斉に点く）→ 向き直って操作が渡る
   const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
   const lerp = (a, b, k) => a + (b - a) * k;
+  // 1F の踊り場（セル (0,4)）。待機中はバックヤード（西の壁の棚・段ボール）の方を向き、始まると振り返って北へ下りる
+  const STORE_TOP = { x: 170, z: 1530, yaw: -55, pitch: -6 };
   const MOVIE = [
     // [開始 ms, 終了 ms, 始点 {x,z,yaw,pitch}, 終点, 歩くか]
-    [0, 900, { x: 170, z: 884, yaw: 0, pitch: -2 }, { x: 170, z: 884, yaw: 0, pitch: 0 }, false],
-    [900, 4900, { x: 170, z: 884, yaw: 0, pitch: 0 }, { x: 170, z: 78, yaw: 0, pitch: 1 }, true],
-    [4900, 5900, { x: 170, z: 78, yaw: 0, pitch: 1 }, { x: 170, z: 72, yaw: 0, pitch: 0 }, false],
-    [5900, 7100, { x: 170, z: 72, yaw: 0, pitch: 0 }, { x: 175, z: -150, yaw: 4, pitch: 0 }, true],
-    [7100, 8500, { x: 175, z: -150, yaw: 4, pitch: 0 }, { x: 222, z: -92, yaw: 158, pitch: -12 }, true],
-    [8500, 9100, { x: 222, z: -92, yaw: 158, pitch: -12 }, { x: 228, z: -80, yaw: 160, pitch: -17 }, false],
-    [9100, 10300, { x: 228, z: -80, yaw: 160, pitch: -17 }, { x: 200, z: -120, yaw: 2, pitch: 0 }, true],
+    [0, 1400, { x: 170, z: 1530, yaw: -55, pitch: -6 }, { x: 170, z: 1500, yaw: 0, pitch: -12 }, false],
+    [1400, 5600, { x: 170, z: 1500, yaw: 0, pitch: -12 }, { x: 170, z: 560, yaw: 0, pitch: -3 }, true],
+    [5600, 7600, { x: 170, z: 560, yaw: 0, pitch: -3 }, { x: 170, z: 78, yaw: 0, pitch: 1 }, true],
+    [7600, 8600, { x: 170, z: 78, yaw: 0, pitch: 1 }, { x: 170, z: 72, yaw: 0, pitch: 0 }, false],
+    [8600, 9800, { x: 170, z: 72, yaw: 0, pitch: 0 }, { x: 175, z: -150, yaw: 4, pitch: 0 }, true],
+    [9800, 11200, { x: 175, z: -150, yaw: 4, pitch: 0 }, { x: 222, z: -92, yaw: 158, pitch: -12 }, true],
+    [11200, 11800, { x: 222, z: -92, yaw: 158, pitch: -12 }, { x: 228, z: -80, yaw: 160, pitch: -17 }, false],
+    [11800, 13000, { x: 228, z: -80, yaw: 160, pitch: -17 }, { x: 200, z: -120, yaw: 2, pitch: 0 }, true],
   ];
-  const MOVIE_END = 10300;
+  const MOVIE_END = 13000;
+  const T_OPEN = 7600, T_CLOSE = 9800, T_SEAL = 10300, T_PRESS = 11600;
   let movie = null;           // { t0, flags }
   const introStage = document.getElementById("opening-stage");
+  // ムービー中の目の高さ：踊り場（2 階の床）→ 段 → 地下倉庫の床
+  function movieCamera(bob) {
+    posY = groundAt(camX, camZ, posY);
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+    updateFloorView(gx, gz);
+    world.setCamera(camX, camZ, camYaw, camPitch, bob, 0, -posY / 100);
+    ensureChunkAround(gx, gz);
+    const cell = cellAt();
+    if (cell) world.setBiome(cell);
+  }
   function introIdle(now) {
-    // クリック待ち：真っ暗な倉庫で、わずかに揺れながら立っている
+    // クリック待ち：薄暗いスーパー 1F のバックヤードで、地下へ下りる階段の上に立っている
     const t = now / 1000;
-    world.setCamera(170, 884, Math.sin(t * 0.3) * 2, -2 + Math.sin(t * 0.5) * 0.6, 0, 0, 0);
-    world.setExposure(0.55 * (Math.random() < 0.01 ? 0.6 : 1));
+    camX = STORE_TOP.x; camZ = STORE_TOP.z;
+    camYaw = STORE_TOP.yaw + Math.sin(t * 0.3) * 2; camPitch = STORE_TOP.pitch + Math.sin(t * 0.5) * 0.6;
+    posY = FLOOR_H;
+    movieCamera(0);
+    world.setExposure(0.8 * (Math.random() < 0.01 ? 0.75 : 1));
   }
   function startMovie() {
     if (movie || phase !== "intro") return;
@@ -669,32 +688,37 @@ import { createWorld, STAIR } from "./three_world.js";
   }
   function updateMovie(now) {
     if (!movie) { introIdle(now); return; }
-    const t = now - movie.t0, F = movie.flags;
+    const t = movie.freeze ?? now - movie.t0, F = movie.flags;
     const seg = MOVIE.find(([a, b]) => t >= a && t < b) || MOVIE[MOVIE.length - 1];
     const [a, b, p0, p1, walk] = seg;
     const k = ease(Math.min(1, (t - a) / (b - a)));
     const bob = walk && settings.bob ? Math.sin((t / 1000) * 9) * 3 : 0;
     camX = lerp(p0.x, p1.x, k); camZ = lerp(p0.z, p1.z, k);
     camYaw = lerp(p0.yaw, p1.yaw, k); camPitch = lerp(p0.pitch, p1.pitch, k);
-    world.setCamera(camX, camZ, camYaw, camPitch, bob, 0, 0);
-    world.setExposure(Math.min(1, 0.4 + t / 2000 * 0.35));
+    // 鉄扉をくぐった瞬間（倉庫の北の辺 z = 0 を越えた）から、スイッチを押すまでは完全な暗闇
+    if (!F.dark && !F.press && camZ < 0) { F.dark = true; world.setForceDark(true); }
+    movieCamera(bob);
+    world.setExposure(Math.min(1, 0.8 + t / 2000 * 0.1));
     if (walk && Math.floor(t / 520) !== F.lastStep) { F.lastStep = Math.floor(t / 520); playStep(0.35); }
     // 出来事
-    if (t > 4900 && !F.open) { F.open = true; world.toggleDoor("0,0"); playDoor(true, true); }
-    if (t > 7100 && !F.close) { F.close = true; world.toggleDoor("0,0"); playThud(); sealState = 1; }
-    if (t > 7600 && !F.seal) { F.seal = true; sealNow(); }
-    if (t > 8900 && !F.press) { F.press = true; world.setLightSwitch(true); remount("0,-1"); playClick(); }
-    if (t >= MOVIE_END && !F.on) {
-      F.on = true;
+    if (t > T_OPEN && !F.open) { F.open = true; world.toggleDoor("0,0"); playDoor(true, true); }
+    if (t > T_CLOSE && !F.close) { F.close = true; world.toggleDoor("0,0"); playThud(); sealState = 1; }
+    if (t > T_SEAL && !F.seal) { F.seal = true; sealNow(); }
+    if (t > T_PRESS && !F.press) {
+      // スイッチを押した瞬間に Level 0 の照明・霧・蛍光灯を立ち上げる
+      F.press = true;
+      world.setLightSwitch(true);
+      remount("0,-1");
+      playClick();
+      world.setForceDark(false);
       world.setPower(true, now);
       playRelay();
+    }
+    if (t >= MOVIE_END && !F.on) {
+      F.on = true;
       handControl(now);
     }
     if (caption && t > 3600) caption.classList.add("gone");
-    // 鉄扉が閉まるまでに、天井の様子を見られないようカメラの周囲だけ読む
-    ensureChunkAround(Math.floor(camX / CS), Math.floor(camZ / CS));
-    const cell = cellAt();
-    if (cell) world.setBiome(cell);
   }
   function sealNow() {
     sealState = 2;
@@ -1164,6 +1188,8 @@ import { createWorld, STAIR } from "./three_world.js";
       prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
     interact: () => triggerInteract(), setPaused: (p) => setPaused(p), startMovie, canStand, lineOfSight,
     skipMovie() { if (phase === "intro") { if (!movie) startMovie(); movie.t0 = performance.now() - MOVIE_END + 50; } },
+    // ムービーを ms の時点で止める（null で再開）。輝度の実測用
+    freezeMovie(ms) { if (phase !== "intro") return; if (!movie) startMovie(); if (ms == null) { movie.t0 = performance.now() - movie.freeze; delete movie.freeze; } else movie.freeze = ms; },
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
     setStamina(v) { stamina = v; exhausted = v <= 1; },
   };
