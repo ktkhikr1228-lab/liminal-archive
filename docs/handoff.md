@@ -1,8 +1,8 @@
 ﻿# Handoff
 ## 現在の状態
 - 本番リポジトリは `C:\Users\katao\Dev\liminal-archive`（GitHub `ktkhikr1228-lab/liminal-archive` の `main`。push で Cloud Run に自動デプロイ）
-- 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）。計画と第2段階以降の案：`docs/threejs-migration.md`
-- GLB の什器：`backrooms/assets/models/` の GLB（今あるのは `test_vending.glb`・`desk.glb`・`chair.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
+- 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）
+- GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
 - Level 0 は 24×24 区画の非対称建築（壁で囲まれた部屋・細廊下・広間・白い霧の吹き抜け・階段だけの吹き抜け・スケール崩壊廊下・2 階建ての棟・区画に 1 基のエレベーター）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
 - エリアは 7 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・dreamcore・culdesac。エレベーター／床の穴／捕獲でランダムな別エリアへ
 - 屋内（Level 0・図書館・プール・病院）は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる

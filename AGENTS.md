@@ -1,5 +1,5 @@
 ﻿# AGENTS.md
-- **仕様の唯一の正解は、リポジトリ直下の `CLAUDE.md` を参照すること**（`backrooms/DESIGN.md` や `docs/handoff.md` の古い記述と矛盾する場合は `CLAUDE.md` を優先する）
+- **仕様の唯一の正解は、リポジトリ直下の `CLAUDE.md` を参照すること**（`docs/handoff.md` の過去の記述と矛盾する場合は `CLAUDE.md` を優先する）
 - 本番リポジトリ: `C:\Users\katao\Dev\liminal-archive`（GitHub `ktkhikr1228-lab/liminal-archive` の `main` ブランチ）
 - デプロイ先: Google Cloud Run（`main` への `git push` で自動ビルド・デプロイ）
 - 3D アセット（`.glb`）: `backrooms/assets/models/` に配置（`+Y Up`・底面 `Y=0`・全トランスフォーム適用）
