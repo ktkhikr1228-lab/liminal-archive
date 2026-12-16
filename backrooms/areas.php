@@ -1,20 +1,22 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/pool_map.php';
+
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
  *
  * - library   無限図書館：天井の高い閲覧室と、狭い本棚の迷路が切り替わる。2 階建ての棟の 2 階も本棚の部屋と閲覧室。
  *             観測記録の棚、自分の記録本。階段だけの吹き抜け・スケール崩壊（極低天井 → 超高天井）の通路も混じる
- * - pool      プール → 地下貯水池：大小のプール室・アーチの廊下・柱のホール（足首までの水）。2 階は更衣室と観覧席の廊下。
- *             北へ進むと、緩やかにうねった境界の手前で「タイル壁と巨大なコンクリート柱が混ざる移行帯」を挟んで、巨大な柱の並ぶ貯水池へ地続き
+ * - pool      プール＋地下貯水池：13〜15 部屋の有限マップ（pool_map.php）。プール側の A* 狭路・貯水池側のキャットウォーク、
+ *             湾曲した移行水路（cisternFactor 0→1）、床の高さと水位、2 本のウォータースライダー、2F の連絡橋、排水縦穴
  * - hospital  歪な病院：長い細廊下・広い待合ホール・極端に狭い病室／診察室を非対称につなぐ（2 階も病棟）
  * - parking   深夜の無人駐車場（屋外）：ナトリウム街灯・白線・車止め・カラーコーン・光る「満車 FULL」
  * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
  * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
  *
- * 屋内の 3 エリア（図書館・プール・病院）は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）を
- * エリアごとのパラメータで回す。部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ（地下貯水池だけは柱の並ぶ大空間）。
+ * 図書館・病院は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）をエリアごとのパラメータで回す。
+ * 部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。プール＋地下貯水池は pool_map.php の有限マップ。
  * 区画の中には 2 階建ての棟（1 階の上に別の間取りの 2 階。壁で囲まれた階段室でつながる）も入る。
  * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
@@ -41,21 +43,6 @@ function area_indoor(string $area): bool
     return $area === 'library' || $area === 'pool' || $area === 'hospital';
 }
 
-/**
- * プールと地下貯水池の境界：x に沿って緩やかにうねる曲線（z = 約 -6〜-16）。
- * 曲線より北は貯水池、曲線から 3 セルは移行帯、それより南はプール
- */
-function pool_zone(int $seed, int $gx, int $gz): string
-{
-    $p1 = (coord_hash($seed, 17, 3, 61) % 628) / 100;
-    $p2 = (coord_hash($seed, 5, 29, 62) % 628) / 100;
-    $zb = -11 + (int)round(3 * sin($gx * 0.23 + $p1) + 2 * sin($gx * 0.085 + $p2));
-    if ($gz <= $zb) {
-        return 'reservoir';
-    }
-    return $gz <= $zb + 3 ? 'transition' : 'pool';
-}
-
 /** 屋内エリアの区画のレイアウト（メモ化） */
 function ar_layout(int $seed, string $area, int $rx, int $rz): array
 {
@@ -71,10 +58,6 @@ function ar_layout(int $seed, string $area, int $rx, int $rz): array
     // 開始区画：かご (12,11)・到着の部屋 (10..14, 12..14) の周りには 2 階建ての棟を置かない
     $reserved = $start ? [[9, 10, 7, 6]] : [];
     $cellOk = null;
-    if ($area === 'pool') {
-        // 2 階建ての棟はプール側にだけ（移行帯・貯水池にはかからない）
-        $cellOk = fn(int $lx, int $lz): bool => pool_zone($seed, $rx * REG_R + $lx - AR_OX, $rz * REG_R + $lz - AR_OZ) === 'pool';
-    }
     $override = $start ? function (array &$S) use ($area): void { ar_start_override($S, $area); } : null;
     return $memo[$key] = reg_build($seed, $area, $rx, $rz, $reserved, $cellOk, $override);
 }
@@ -145,6 +128,9 @@ function area_walkable(int $seed, string $area, int $gx, int $gz): bool
     if (area_is_cab($gx, $gz) || ($gx === 0 && ($gz === 0 || $gz === 1))) {
         return true;
     }
+    if ($area === 'pool') {
+        return pool_map_cell($seed, $gx, $gz) !== null;
+    }
     if ($area === 'culdesac') {
         return (abs($gx) <= 1 && $gz >= -22 && $gz <= 3) || (abs($gx) <= 3 && $gz >= -26 && $gz <= -23);
     }
@@ -165,20 +151,12 @@ function area_edge_wall(int $seed, string $area, int $gx, int $gz, string $dir):
     if (!area_indoor($area)) {
         return false;
     }
+    if ($area === 'pool') {
+        return pool_wall($seed, $gx, $gz, $dir);
+    }
     [$L, $i, $lx, $lz] = ar_locate($seed, $area, $gx, $gz);
     $wall = reg_wall($L, $i, $lx, $lz, $gx, $gz, $dir,
         fn(bool $v, int $line, int $pos): bool => reg_boundary_open($seed, $area, $v, $line, $pos, AR_OX, AR_OZ));
-    if ($area === 'pool') {
-        $za = pool_zone($seed, $gx, $gz);
-        $zb = pool_zone($seed, $nx, $nz);
-        if ($za === 'reservoir' || $zb === 'reservoir') {
-            return false;   // 貯水池は柱だけ（境目も開いている）
-        }
-        if ($za === 'transition' || $zb === 'transition') {
-            // 移行帯：タイルの壁が途切れ途切れに残る
-            return $wall && coord_hash($seed, $gx, $gz, $dir === 'E' ? 43 : 44) % 100 < 45;
-        }
-    }
     return $wall;
 }
 
@@ -210,13 +188,7 @@ function area_height(int $seed, string $area, int $gx, int $gz): int
         return AREA_INFO[$area]['wallH'];
     }
     if ($area === 'pool') {
-        $z = pool_zone($seed, $gx, $gz);
-        if ($z === 'reservoir') {
-            return 1150;
-        }
-        if ($z === 'transition') {
-            return 780;
-        }
+        return pool_height($seed, $gx, $gz);
     }
     return area_kind($seed, $area, $gx, $gz)[1];
 }
@@ -228,6 +200,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
     $info = AREA_INFO[$area];
     $cab = area_is_cab($gx, $gz);
+    if ($area === 'pool' && !$cab) {
+        return pool_generate_cell($seed, $gx, $gz);
+    }
     $wh = area_height($seed, $area, $gx, $gz);
     // 図書館の吹き抜け（中央の 1×2 マス）：周りの側廊へ段差の垂れ壁を下ろさない（手すり越しに上の層まで見通せる）
     $atVoid = null;
@@ -405,43 +380,6 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                     }
                 }
                 $lightOff = $h % 5 === 0;   // 図書館の高い天井は白い霧にしない（暗い木の天井と照明）
-                break;
-
-            case 'pool':
-                $pz = pool_zone($seed, $gx, $gz);
-                if ($pz === 'reservoir') {
-                    $zone = 'reservoir';
-                    $biome = 'reservoir';
-                    if ($r < 28 && !$nearSpawn) {
-                        $props[] = 'pillar';
-                        $pillar = [165 + ($h % 4) * 15, ($h % 41) - 20, (intdiv($h, 41) % 41) - 20];
-                    }
-                    $lightOff = $h % 3 !== 0;
-                    $edges = [];
-                } elseif ($pz === 'transition') {
-                    // 移行帯：タイルとコンクリートの区画が混ざり、巨大な柱が立ち始める
-                    $zone = 'transition';
-                    $biome = intdiv($h, 100) % 100 < 50 ? 'reservoir' : 'pool';
-                    if ($r < 34 && !$nearSpawn) {
-                        $props[] = 'pillar';
-                        $pillar = [150 + ($h % 4) * 15, ($h % 31) - 15, (intdiv($h, 31) % 31) - 15];
-                    }
-                    $lightOff = $h % 2 === 0;
-                    $edges = array_filter($edges, fn($k) => $k === 'arch');
-                } else {
-                    $zone = $type;
-                    if ($lpillar !== null) {
-                        $props[] = 'pillar';
-                        $pillar = $lpillar;
-                    } elseif ($dead && $anyWall) {
-                        $props[] = $r < 40 ? 'pool_ladder' : ($r < 60 ? 'pool_float' : null);
-                    } elseif ($r < 6) {
-                        $props[] = 'pool_float';
-                    } elseif ($anyWall && $r < 13) {
-                        $props[] = 'pool_ladder';
-                    }
-                    $props = array_values(array_filter($props));
-                }
                 break;
 
             case 'hospital':

@@ -806,6 +806,437 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       new THREE.MeshStandardMaterial({ color: 0x2f3b3d, map: rippleMap, transparent: true, opacity: 0.35, roughness: 0.25, depthWrite: false }),
     ],
   };
+
+  // ======== プール＋地下貯水池 ========
+  // 床の高さ（c.floorY cm、水面は 0 固定）・cisternFactor（c.cf：0 = 白いプールタイル → 1 = 打ちっぱなしコンクリート）
+  const POOL_FY = (c) => ((c.floorY ?? 0) * PX);
+  // 移行水路の材質：プールのタイルとコンクリートを cf の割合で混ぜる（8 段階。0・1 は元の材質）
+  const blendMats = new Map();
+  function cisternMats(cf) {
+    const b = Math.round((cf || 0) * 8);
+    if (b <= 0) return matsFor("pool");
+    if (b >= 8) return matsFor("reservoir");
+    if (blendMats.has(b)) return blendMats.get(b);
+    const t = b / 8, P = matsFor("pool"), R = matsFor("reservoir");
+    const mix = (pm, rm) => {
+      const mat = pm.clone();
+      mat.userData = { ...pm.userData };
+      mat.color = pm.color.clone().lerp(rm.color, t);
+      mat.roughness = pm.roughness + (rm.roughness - pm.roughness) * t;
+      const u = { uMap2: { value: rm.map }, uMix: { value: t }, uScale2: { value: (pm.userData.tile || 1) / (rm.userData.tile || 1) } };
+      mat.onBeforeCompile = (sh) => {
+        Object.assign(sh.uniforms, u);
+        sh.fragmentShader = "uniform sampler2D uMap2;\nuniform float uMix;\nuniform float uScale2;\n" + sh.fragmentShader.replace("#include <map_fragment>",
+          "#ifdef USE_MAP\n\tvec4 sampledDiffuseColor = mix(texture2D(map, vMapUv), texture2D(uMap2, vMapUv * uScale2), uMix);\n\tdiffuseColor *= sampledDiffuseColor;\n#endif");
+      };
+      mat.customProgramCacheKey = () => "cistern-blend";
+      return mat;
+    };
+    const m = { ...P, floor: mix(P.floor, R.floor), wall: mix(P.wall, R.wall), ceil: mix(P.ceil, R.ceil) };
+    m.header = m.wall;
+    blendMats.set(b, m);
+    return m;
+  }
+
+  // ---- 2D 波動方程式のピンポン・シミュレーション（WebGLRenderTarget 2 枚を交互に更新） ----
+  // カメラの周り WAVE_SIZE m 四方を WAVE_N² テクセルで持つ。R = 今の高さ、G = 1 つ前の高さ。
+  // 障害物（壁・デッキ・柱・キャットウォーク）はマスク 0：そこでは高さ 0 に固定され、波は壁や柱で反射する。
+  // 浮動小数点テクスチャ（HalfFloat / Float）に描けない環境だけ、水面のシェーダーが波紋イベントの配列から同心円を描く
+  const WAVE_N = 256, WAVE_SIZE = 48, WAVE_HZ = 40, WAVE_MAX_DROPS = 16;
+  const gl = renderer.getContext();
+  const waveFloat = renderer.capabilities.isWebGL2
+    ? (renderer.extensions.has("EXT_color_buffer_float") || renderer.extensions.has("EXT_color_buffer_half_float"))
+    : (renderer.extensions.has("OES_texture_half_float") && renderer.extensions.has("EXT_color_buffer_half_float"));
+  const wave = {
+    mode: waveFloat ? "pingpong" : "events",
+    origin: new THREE.Vector2(0, 0), steps: 0, drops: 0, acc: 0, pending: [], maskDirty: true, maskAt: 0, maskWater: 0,
+    events: Array.from({ length: WAVE_MAX_DROPS }, () => new THREE.Vector4(0, 0, -100, 0)), eventIdx: 0, active: false, recenters: 0,
+  };
+  const waveRT = wave.mode === "pingpong" ? [0, 1].map(() => new THREE.WebGLRenderTarget(WAVE_N, WAVE_N, {
+    type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    depthBuffer: false, stencilBuffer: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  })) : null;
+  let waveCur = 0;
+  const maskData = new Uint8Array(WAVE_N * WAVE_N);
+  const maskTex = new THREE.DataTexture(maskData, WAVE_N, WAVE_N, THREE.RedFormat, THREE.UnsignedByteType);
+  maskTex.needsUpdate = true;
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadGeo = new THREE.PlaneGeometry(2, 2);
+  const QUAD_VS = "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
+  const simMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uPrev: { value: null }, uMask: { value: maskTex }, uTexel: { value: new THREE.Vector2(1 / WAVE_N, 1 / WAVE_N) },
+      uShift: { value: new THREE.Vector2() }, uDamp: { value: 0.994 },
+      uDrops: { value: Array.from({ length: WAVE_MAX_DROPS }, () => new THREE.Vector4()) }, uDropN: { value: 0 },
+    },
+    vertexShader: QUAD_VS,
+    fragmentShader: `
+      uniform sampler2D uPrev; uniform sampler2D uMask; uniform vec2 uTexel; uniform vec2 uShift; uniform float uDamp;
+      uniform vec4 uDrops[${WAVE_MAX_DROPS}]; uniform int uDropN;
+      varying vec2 vUv;
+      float H(vec2 uv) { return (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? 0.0 : texture2D(uPrev, uv).r; }
+      float M(vec2 uv) { return texture2D(uMask, uv).r; }
+      void main() {
+        vec2 uv = vUv + uShift;
+        bool outside = uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0;
+        vec4 s = outside ? vec4(0.0) : texture2D(uPrev, uv);
+        float h = s.r, hp = s.g;
+        // 障害物の隣は自分の高さを返す（ノイマン境界：波は反射する）
+        vec2 dx = vec2(uTexel.x, 0.0), dz = vec2(0.0, uTexel.y);
+        float n0 = M(vUv + dx) > 0.5 ? H(uv + dx) : h;
+        float n1 = M(vUv - dx) > 0.5 ? H(uv - dx) : h;
+        float n2 = M(vUv + dz) > 0.5 ? H(uv + dz) : h;
+        float n3 = M(vUv - dz) > 0.5 ? H(uv - dz) : h;
+        float nh = ((n0 + n1 + n2 + n3) * 0.5 - hp) * uDamp;
+        for (int i = 0; i < ${WAVE_MAX_DROPS}; i++) {
+          if (i >= uDropN) break;
+          vec4 d = uDrops[i];
+          vec2 r = (vUv - d.xy) / d.z;
+          nh -= d.w * exp(-dot(r, r));
+        }
+        nh *= step(0.5, M(vUv));
+        gl_FragColor = vec4(clamp(nh, -2.0, 2.0), h, 0.0, 1.0);
+      }`,
+    depthTest: false, depthWrite: false,
+  });
+  const simScene = new THREE.Scene();
+  simScene.add(new THREE.Mesh(quadGeo, simMat));
+  // 波の高さの確認用：64×64 に縮めて |h| を 8bit で読み出す（rendererInfo / 検査）
+  const probeRT = new THREE.WebGLRenderTarget(64, 64, { depthBuffer: false });
+  const probeMat = new THREE.ShaderMaterial({
+    uniforms: { uWave: { value: null } }, vertexShader: QUAD_VS,
+    fragmentShader: "uniform sampler2D uWave; varying vec2 vUv; void main(){ float h = abs(texture2D(uWave, vUv).r); gl_FragColor = vec4(clamp(h * 4.0, 0.0, 1.0), step(0.0005, h), 0.0, 1.0); }",
+    depthTest: false, depthWrite: false,
+  });
+  const probeScene = new THREE.Scene();
+  probeScene.add(new THREE.Mesh(quadGeo, probeMat));
+
+  // マスク：今描いているプールのセル（poolCells）から、テクセルごとに「水か」を決める
+  const poolCells = new Map();   // "gx,gz" → セルのデータ
+  function waterAt(x, z) {
+    const gx = Math.floor(x / CS), gz = Math.floor(z / CS);
+    const c = poolCells.get(`${gx},${gz}`);
+    if (!c || c.drain) return false;
+    const lx = x - gx * CS, lz = z - gz * CS;
+    const wt = WALL_T + 0.04;
+    if ((c.walls.N && lz < wt) || (c.walls.S && lz > CS - wt) || (c.walls.W && lx < wt) || (c.walls.E && lx > CS - wt)) return false;
+    if (c.catwalk) {
+      const hw = CATWALK_HW + 0.06, ux = Math.abs(lx - CS / 2), uz = Math.abs(lz - CS / 2);
+      const open = new Set(c.catwalk);
+      if (ux < hw && uz < hw) return false;
+      if (ux < hw && ((open.has("N") && lz < CS / 2) || (open.has("S") && lz > CS / 2))) return false;
+      if (uz < hw && ((open.has("W") && lx < CS / 2) || (open.has("E") && lx > CS / 2))) return false;
+      return true;
+    }
+    if ((c.floorY ?? 0) >= 0) return false;
+    for (const s of solidsByCell.get(`${gx},${gz}`) || []) {
+      if ((s.lv ?? 0) === 0 && !s.off && Math.abs(x - s.cx) < s.hx && Math.abs(z - s.cz) < s.hz) return false;
+    }
+    return true;
+  }
+  function rebuildMask() {
+    wave.maskDirty = false;
+    let n = 0;
+    const ox = wave.origin.x - WAVE_SIZE / 2, oz = wave.origin.y - WAVE_SIZE / 2, k = WAVE_SIZE / WAVE_N;
+    for (let j = 0; j < WAVE_N; j++) {
+      const z = oz + (j + 0.5) * k;
+      for (let i = 0; i < WAVE_N; i++) {
+        const w = waterAt(ox + (i + 0.5) * k, z);
+        maskData[i + j * WAVE_N] = w ? 255 : 0;
+        if (w) n++;
+      }
+    }
+    wave.maskWater = n;
+    maskTex.needsUpdate = true;
+  }
+  // 波紋を起こす：x, z（px）・強さ（おおよそ m）・半径（m）
+  function waveDrop(xPx, zPx, amp = 0.05, radius = 0.35) {
+    if (!wave.active) return;
+    const x = xPx * PX, z = zPx * PX;
+    wave.drops++;
+    if (wave.mode === "pingpong") {
+      if (wave.pending.length < WAVE_MAX_DROPS) wave.pending.push([x, z, amp, radius]);
+    } else {
+      wave.events[wave.eventIdx].set(x, z, performance.now() / 1000, amp);
+      wave.eventIdx = (wave.eventIdx + 1) % WAVE_MAX_DROPS;
+    }
+  }
+  function stepWave(dt, camX, camZ) {
+    if (!wave.active) return;
+    // 領域の中心をカメラへ寄せる（3m 単位。ずらした分は次の 1 ステップでテクスチャごと平行移動する）
+    const snap = WAVE_SIZE / 16;
+    const tx = Math.round(camX / snap) * snap, tz = Math.round(camZ / snap) * snap;
+    let shift = null;
+    if (Math.abs(tx - wave.origin.x) > WAVE_SIZE / 6 || Math.abs(tz - wave.origin.y) > WAVE_SIZE / 6) {
+      shift = [(tx - wave.origin.x) / WAVE_SIZE, (tz - wave.origin.y) / WAVE_SIZE];
+      wave.origin.set(tx, tz);
+      wave.maskDirty = true;
+      wave.recenters++;
+    }
+    const now = performance.now();
+    if (wave.maskDirty && (shift || now - wave.maskAt > 400)) { wave.maskAt = now; rebuildMask(); }
+    if (wave.mode !== "pingpong") return;
+    wave.acc = Math.min(wave.acc + dt, 3 / WAVE_HZ);
+    let n = 0;
+    while (wave.acc >= 1 / WAVE_HZ && n < 3) {
+      wave.acc -= 1 / WAVE_HZ;
+      n++;
+      const u = simMat.uniforms;
+      u.uPrev.value = waveRT[waveCur].texture;
+      u.uShift.value.set(shift ? shift[0] : 0, shift ? shift[1] : 0);
+      shift = null;
+      const drops = wave.pending.splice(0, WAVE_MAX_DROPS);
+      drops.forEach(([x, z, amp, r], i) => u.uDrops.value[i].set(
+        (x - wave.origin.x) / WAVE_SIZE + 0.5, (z - wave.origin.y) / WAVE_SIZE + 0.5, Math.max(r, 0.12) / WAVE_SIZE, amp));
+      u.uDropN.value = drops.length;
+      waveCur ^= 1;
+      renderer.setRenderTarget(waveRT[waveCur]);
+      renderer.render(simScene, quadCam);
+      wave.steps++;
+    }
+    renderer.setRenderTarget(null);
+    waterUniforms.uWave.value = waveRT[waveCur].texture;
+  }
+  function waveProbe() {
+    if (wave.mode !== "pingpong") return { mode: wave.mode, events: wave.events.filter((e) => e.w > 0).length };
+    probeMat.uniforms.uWave.value = waveRT[waveCur].texture;
+    renderer.setRenderTarget(probeRT);
+    renderer.render(probeScene, quadCam);
+    const px = new Uint8Array(64 * 64 * 4);
+    renderer.readRenderTargetPixels(probeRT, 0, 0, 64, 64, px);
+    renderer.setRenderTarget(null);
+    let max = 0, moving = 0;
+    for (let i = 0; i < 64 * 64; i++) { max = Math.max(max, px[i * 4]); if (px[i * 4 + 1] > 127) moving++; }
+    return { mode: wave.mode, maxAbs: +(max / 255 / 4).toFixed(4), movingTexels: moving, steps: wave.steps, drops: wave.drops, maskWater: wave.maskWater };
+  }
+
+  // ---- 静かな鏡面：水面（y = 0）で反転したカメラから半分の解像度で 1 回だけ描き、全部の水面が共有する ----
+  const mirrorRT = new THREE.WebGLRenderTarget(256, 256, { type: THREE.HalfFloatType });
+  const mirrorCam = new THREE.PerspectiveCamera();
+  const mirrorTexMat = new THREE.Matrix4();
+  const mirror = { on: false, renders: 0, enabled: true };
+  const _mv0 = new THREE.Vector3(), _mv1 = new THREE.Vector3(), _mv2 = new THREE.Vector3(), _mRot = new THREE.Matrix4(), _mPlane = new THREE.Plane(), _mClip = new THREE.Vector4(), _mQ = new THREE.Vector4();
+  const MIRROR_N = new THREE.Vector3(0, 1, 0);
+  function renderMirror() {
+    camera.updateMatrixWorld();
+    const camPos = _mv0.setFromMatrixPosition(camera.matrixWorld);
+    mirror.on = wave.active && mirror.enabled && camPos.y > 0.05;
+    waterUniforms.uMirrorOn.value = mirror.on ? 1 : 0;
+    if (!mirror.on) return;
+    const size = renderer.getDrawingBufferSize(_mv2);
+    const w = Math.max(64, Math.round(size.x / 2)), h = Math.max(64, Math.round(size.y / 2));
+    if (mirrorRT.width !== w || mirrorRT.height !== h) mirrorRT.setSize(w, h);
+    _mRot.extractRotation(camera.matrixWorld);
+    const view = _mv1.set(camPos.x, -camPos.y, camPos.z);
+    const look = _mv2.set(0, 0, -1).applyMatrix4(_mRot).add(camPos);
+    look.y = -look.y;
+    mirrorCam.position.copy(view);
+    mirrorCam.up.set(0, 1, 0).applyMatrix4(_mRot).reflect(MIRROR_N);
+    mirrorCam.lookAt(look);
+    mirrorCam.far = camera.far;
+    mirrorCam.updateMatrixWorld();
+    mirrorCam.projectionMatrix.copy(camera.projectionMatrix);
+    mirrorTexMat.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    mirrorTexMat.multiply(mirrorCam.projectionMatrix).multiply(mirrorCam.matrixWorldInverse);
+    // 斜めのクリップ面：水面より下を映さない
+    _mPlane.setFromNormalAndCoplanarPoint(MIRROR_N, _mv0.set(0, 0, 0)).applyMatrix4(mirrorCam.matrixWorldInverse);
+    _mClip.set(_mPlane.normal.x, _mPlane.normal.y, _mPlane.normal.z, _mPlane.constant);
+    const pm = mirrorCam.projectionMatrix.elements;
+    _mQ.set((Math.sign(_mClip.x) + pm[8]) / pm[0], (Math.sign(_mClip.y) + pm[9]) / pm[5], -1, (1 + pm[10]) / pm[14]);
+    _mClip.multiplyScalar(2 / _mClip.dot(_mQ));
+    pm[2] = _mClip.x; pm[6] = _mClip.y; pm[10] = _mClip.z + 1 - 0.003; pm[14] = _mClip.w;
+    for (const m of poolWaterMats.values()) m.visible = false;
+    renderer.setRenderTarget(mirrorRT);
+    renderer.clear();
+    renderer.render(scene, mirrorCam);
+    renderer.setRenderTarget(null);
+    for (const m of poolWaterMats.values()) m.visible = true;
+    waterUniforms.uMirrorMatrix.value.copy(mirrorTexMat);
+    mirror.renders++;
+  }
+
+  // ---- 水面のシェーダー：鏡面の映り込み（波で歪む）＋水の色。波の高さはシミュレーション（またはイベントの同心円）から法線にする ----
+  const waterUniforms = {
+    uWave: { value: waveRT ? waveRT[0].texture : null }, uWaveOrigin: { value: wave.origin }, uWaveSize: { value: WAVE_SIZE },
+    uTexel: { value: WAVE_SIZE / WAVE_N }, uMode: { value: wave.mode === "pingpong" ? 0 : 1 },
+    uEvents: { value: wave.events }, uTime: { value: 0 },
+    uMirror: { value: mirrorRT.texture }, uMirrorOn: { value: 0 }, uMirrorMatrix: { value: new THREE.Matrix4() },
+  };
+  const poolWaterMats = new Map();
+  function poolWaterMat(cf, deep) {
+    const key = `${Math.round((cf || 0) * 4)}:${deep ? 1 : 0}`;
+    if (poolWaterMats.has(key)) return poolWaterMats.get(key);
+    const t = Math.round((cf || 0) * 4) / 4;
+    const base = new THREE.Color(deep ? 0x2a8fa8 : 0x7fd0dc).lerp(new THREE.Color(deep ? 0x10181a : 0x2c3638), t);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...THREE.UniformsLib.fog, ...waterUniforms, uColor: { value: base }, uAmb: { value: 0.62 - 0.45 * t },
+        uOpacity: { value: (deep ? 0.72 : 0.42) + 0.2 * t } },
+      vertexShader: `
+        uniform mat4 uMirrorMatrix;
+        varying vec3 vWorld; varying vec4 vMirror;
+        #include <fog_pars_vertex>
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorld = wp.xyz;
+          vMirror = uMirrorMatrix * wp;
+          vec4 mvPosition = viewMatrix * wp;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }`,
+      fragmentShader: `
+        uniform sampler2D uWave; uniform vec2 uWaveOrigin; uniform float uWaveSize; uniform float uTexel; uniform float uMode;
+        uniform vec4 uEvents[${WAVE_MAX_DROPS}]; uniform float uTime;
+        uniform sampler2D uMirror; uniform float uMirrorOn;
+        uniform vec3 uColor; uniform float uAmb; uniform float uOpacity;
+        varying vec3 vWorld; varying vec4 vMirror;
+        #include <fog_pars_fragment>
+        float hAt(vec2 w) {
+          if (uMode < 0.5) {
+            vec2 uv = (w - uWaveOrigin) / uWaveSize + 0.5;
+            if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+            return texture2D(uWave, uv).r;
+          }
+          float h = 0.0;
+          for (int i = 0; i < ${WAVE_MAX_DROPS}; i++) {
+            vec4 e = uEvents[i];
+            float age = uTime - e.z;
+            if (e.w <= 0.0 || age < 0.0 || age > 6.0) continue;
+            float r = length(w - e.xy), k = r - age * 1.4;
+            h += e.w * sin(k * 14.0) * exp(-k * k * 5.0) * exp(-age * 0.7) / (1.0 + r * 1.5);
+          }
+          return h;
+        }
+        void main() {
+          float d = uTexel;
+          float hx = hAt(vWorld.xz + vec2(d, 0.0)) - hAt(vWorld.xz - vec2(d, 0.0));
+          float hz = hAt(vWorld.xz + vec2(0.0, d)) - hAt(vWorld.xz - vec2(0.0, d));
+          vec3 n = normalize(vec3(-hx / (2.0 * d) * 4.0, 1.0, -hz / (2.0 * d) * 4.0));
+          vec3 V = normalize(cameraPosition - vWorld);
+          float fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
+          vec3 refl;
+          if (uMirrorOn > 0.5) {
+            vec2 muv = vMirror.xy / vMirror.w + n.xz * 0.035;
+            refl = texture2D(uMirror, muv).rgb;
+          } else {
+            refl = uColor * 0.35 + vec3(0.05);
+          }
+          vec3 L = normalize(vec3(0.35, 1.0, 0.2));
+          float spec = pow(max(dot(reflect(-V, n), L), 0.0), 90.0) * 0.35 * (1.0 - uMode * 0.0);
+          float ripple = clamp(length(vec2(hx, hz)) / (2.0 * d) * 3.0, 0.0, 1.0);
+          vec3 col = mix(uColor * uAmb, refl, clamp(fres * 1.4 + 0.3, 0.0, 1.0)) + vec3(spec) + ripple * 0.06 * vec3(0.8, 0.95, 1.0);
+          gl_FragColor = vec4(col, clamp(mix(uOpacity, 1.0, fres) + ripple * 0.15, 0.0, 1.0));
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }`,
+      transparent: true, depthWrite: false, fog: true,
+    });
+    poolWaterMats.set(key, mat);
+    return mat;
+  }
+
+  // ---- ウォータースライダー：経路（m の点列）に沿った半割りの樋（湾曲）／閉じた管（暗闇のドロップ） ----
+  const slideMats = {
+    curve: new THREE.MeshStandardMaterial({ color: 0x2f9fc4, roughness: 0.22, metalness: 0.05, side: THREE.DoubleSide }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x1b2427, roughness: 0.5, metalness: 0.1, side: THREE.DoubleSide }),
+    ring: new THREE.MeshBasicMaterial({ color: 0x3a5a60 }),
+    pole: new THREE.MeshStandardMaterial({ color: 0xd7dde0, roughness: 0.4, metalness: 0.6 }),
+  };
+  const _sUp = new THREE.Vector3(0, 1, 0);
+  function slideGeometry(pts, R, closed) {
+    const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+    const n = Math.max(4, Math.ceil(curve.getLength() / 0.22)), seg = closed ? 14 : 10;
+    const pos = [], uv = [], idx = [];
+    const T = new THREE.Vector3(), side = new THREE.Vector3(), up = new THREE.Vector3(), P = new THREE.Vector3();
+    for (let i = 0; i <= n; i++) {
+      curve.getPointAt(i / n, P);
+      curve.getTangentAt(i / n, T);
+      side.crossVectors(T, _sUp);
+      if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+      side.normalize();
+      up.crossVectors(side, T).normalize();
+      for (let j = 0; j <= seg; j++) {
+        const a = closed ? (j / seg) * Math.PI * 2 : (j / seg) * Math.PI;
+        const cx = Math.cos(a) * R, cy = -Math.sin(a) * R;
+        pos.push(P.x + side.x * cx + up.x * cy, P.y + R + side.y * cx + up.y * cy, P.z + side.z * cx + up.z * cy);
+        uv.push(j / seg, i / n);
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < seg; j++) {
+        const a = i * (seg + 1) + j, b = a + seg + 1;
+        idx.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return { geo, curve };
+  }
+  function buildSlide(group, s) {
+    const dark = !!s.dark;
+    const { geo, curve } = slideGeometry(s.path, dark ? 0.62 : 0.46, dark);
+    const mesh = new THREE.Mesh(geo, dark ? slideMats.dark : slideMats.curve);
+    mesh.userData.keepUV = true;
+    group.add(mesh);
+    const len = curve.getLength(), P = new THREE.Vector3();
+    if (!dark) {
+      // 支柱（深水の底まで）
+      for (let d = 1.2; d < len - 1; d += 2.4) {
+        curve.getPointAt(d / len, P);
+        const y0 = -1.25, y1 = P.y + 0.02;
+        if (y1 - y0 > 0.3) addBox(group, slideMats.pole, 0.09, y1 - y0, 0.09, P.x, (y0 + y1) / 2, P.z);
+      }
+    } else {
+      // 管の入口・出口の縁（ほの暗い輪）
+      for (const t of [0, 1]) {
+        curve.getPointAt(t, P);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.05, 6, 20), slideMats.ring);
+        const T = curve.getTangentAt(t);
+        ring.position.set(P.x, P.y + 0.62, P.z);
+        ring.lookAt(P.x + T.x, P.y + 0.62 + T.y, P.z + T.z);
+        ring.userData.keepUV = true;
+        group.add(ring);
+      }
+    }
+  }
+  // 滑走中だけ出す、経路全体の閉じた管（暗闇のドロップ：外が見えない）
+  let rideTube = null;
+  function showSlideTube(pathM) {
+    hideSlideTube();
+    const { geo, curve } = slideGeometry(pathM, 0.66, true);
+    rideTube = new THREE.Group();
+    rideTube.add(new THREE.Mesh(geo, slideMats.dark));
+    const len = curve.getLength(), P = new THREE.Vector3(), T = new THREE.Vector3();
+    for (let d = 2; d < len; d += 3.2) {
+      curve.getPointAt(d / len, P);
+      curve.getTangentAt(d / len, T);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.025, 4, 18), slideMats.ring);
+      ring.position.set(P.x, P.y + 0.66, P.z);
+      ring.lookAt(P.x + T.x, P.y + 0.66 + T.y, P.z + T.z);
+      rideTube.add(ring);
+    }
+    scene.add(rideTube);
+  }
+  function hideSlideTube() {
+    if (!rideTube) return;
+    scene.remove(rideTube);
+    rideTube.traverse((o) => o.geometry && o.geometry.dispose());
+    rideTube = null;
+  }
+  const CATWALK_HW = 0.75;   // キャットウォークの半幅（m）
+  // 吹き抜けホールの 3F〜6F の回廊・天窓、貯水池の梁の材質
+  const hallLedgeMat = new THREE.MeshStandardMaterial({ color: 0xdfe9ec, roughness: 0.6, emissive: 0x2a3a40, emissiveIntensity: 0.5 });
+  const hallRailMat = new THREE.MeshStandardMaterial({ color: 0xc9d2d6, roughness: 0.35, metalness: 0.6, emissive: 0x1c2428 });
+  const skyGlassMat = new THREE.MeshBasicMaterial({ color: 0xdff4ff });
+  const darkOpeningMat = new THREE.MeshBasicMaterial({ color: 0x0b1112 });
+  const beamMat = new THREE.MeshStandardMaterial({ color: 0x8d8a83, roughness: 0.92, emissive: 0x2b2a27, emissiveIntensity: 0.9 });
+  const grateMat = new THREE.MeshBasicMaterial({ color: 0x7c8c8e });
+  const fallMat = new THREE.MeshBasicMaterial({ color: 0xbfd4d8, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+  const rustMat = new THREE.MeshStandardMaterial({ color: 0x5a4636, roughness: 0.8, metalness: 0.5 });
+  const ladderMat = new THREE.MeshStandardMaterial({ color: 0xd9dee0, roughness: 0.3, metalness: 0.8 });
   // 壁掛けの絵・窓：壁から少し浮かせ、さらに polygonOffset で手前に描いて Z-fighting を防ぐ
   const decalOpts = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
   // 額縁絵画：ART_SLOTS 枚分のマテリアル。一覧が届くまで（または全滅時）は肖像風の手描きの絵
@@ -1704,8 +2135,69 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       }
     }
   }
+  // プールの吹き抜けホール：頭上 3F〜6F の回廊（壁際の張り出し・手すり・行き先の無い暗い出入口）と、最上部の天窓
+  function buildSkylight(group, A, lights, addLight) {
+    const x0 = A.x * CS + WALL_T, z0 = A.z * CS + WALL_T, W = A.w * CS - WALL_T * 2, D = A.d * CS - WALL_T * 2, top = A.top * PX;
+    const LD = 0.9;
+    for (let k = 0; k < A.levels; k++) {
+      const F = (A.base + k * A.step) * PX;
+      addBox(group, hallLedgeMat, W, 0.24, LD, x0 + W / 2, F - 0.12, z0 + LD / 2);
+      addBox(group, hallLedgeMat, W, 0.24, LD, x0 + W / 2, F - 0.12, z0 + D - LD / 2);
+      addBox(group, hallLedgeMat, LD, 0.24, D - LD * 2, x0 + LD / 2, F - 0.12, z0 + D / 2);
+      addBox(group, hallLedgeMat, LD, 0.24, D - LD * 2, x0 + W - LD / 2, F - 0.12, z0 + D / 2);
+      // 内側の縁の手すり（上の横木・中の横木・支柱）
+      const xa = x0 + LD, xb = x0 + W - LD, za = z0 + LD, zb = z0 + D - LD;
+      for (const y of [F + 1.0, F + 0.5]) {
+        addBox(group, hallRailMat, xb - xa, 0.04, 0.04, (xa + xb) / 2, y, za);
+        addBox(group, hallRailMat, xb - xa, 0.04, 0.04, (xa + xb) / 2, y, zb);
+        addBox(group, hallRailMat, 0.04, 0.04, zb - za, xa, y, (za + zb) / 2);
+        addBox(group, hallRailMat, 0.04, 0.04, zb - za, xb, y, (za + zb) / 2);
+      }
+      for (const [px, pz] of [[xa, za], [xb, za], [xa, zb], [xb, zb]]) addBox(group, hallRailMat, 0.06, 1.0, 0.06, px, F + 0.5, pz);
+      // 行き先の無い暗い出入口（層ごとに位置をずらす）
+      const u = 0.25 + ((k * 0.37) % 0.5);
+      addBox(group, darkOpeningMat, 1.0, 2.1, 0.02, x0 + W * u, F + 1.05, z0 + 0.012);
+      addBox(group, darkOpeningMat, 0.02, 2.1, 1.0, x0 + W - 0.012, F + 1.05, z0 + D * (1 - u));
+    }
+    // 天窓：最上部のガラス面（昼の光）と格子
+    const glass = new THREE.Mesh(unitPlane, skyGlassMat);
+    glass.rotation.x = Math.PI / 2;
+    glass.scale.set(W, D, 1);
+    glass.position.set(x0 + W / 2, top - 0.02, z0 + D / 2);
+    glass.userData.keepUV = true;
+    group.add(glass);
+    for (let x = x0 + 0.85; x < x0 + W - 0.2; x += 0.85) addBox(group, hallRailMat, 0.07, 0.14, D, x, top - 0.09, z0 + D / 2);
+    for (let z = z0 + 0.85; z < z0 + D - 0.2; z += 0.85) addBox(group, hallRailMat, W, 0.14, 0.07, x0 + W / 2, top - 0.1, z);
+    // ホールの照明：天窓からの光（高い位置）と、深水プールの上の灯り
+    addLight(x0 + W / 2, top - 3, z0 + D / 2, 0xe6f4ff, 2.4);
+    addLight(x0 + W * 0.6, 6.2, z0 + D * 0.55, 0xe6f4ff, 1.6);
+  }
+  // 地下貯水池の部屋：3F〜6F の高さに巨大なコンクリートの梁（層ごとに向きを変える）と、最上部の格子から漏れる光
+  function buildBeams(group, B) {
+    const x0 = B.x * CS + WALL_T, z0 = B.z * CS + WALL_T, W = B.w * CS - WALL_T * 2, D = B.d * CS - WALL_T * 2, top = B.top * PX;
+    for (let k = 0; k < B.levels; k++) {
+      const F = (B.base + k * B.step) * PX;
+      if (k % 2 === 0) {
+        for (let j = 0; j < B.d; j++) {
+          const z = B.z * CS + (j + 0.5) * CS;
+          addBox(group, beamMat, W, 0.95, 0.7, x0 + W / 2, F, z);
+          for (const ex of [x0 + 0.45, x0 + W - 0.45]) addBox(group, beamMat, 0.9, 1.6, 1.0, ex, F - 0.3, z);   // 持ち送り
+        }
+      } else {
+        for (let i = 0; i < B.w; i++) {
+          const x = B.x * CS + (i + 0.5) * CS;
+          addBox(group, beamMat, 0.7, 0.95, D, x, F, z0 + D / 2);
+          for (const ez of [z0 + 0.45, z0 + D - 0.45]) addBox(group, beamMat, 1.0, 1.6, 0.9, x, F - 0.3, ez);
+        }
+      }
+    }
+    for (let i = 0; i < Math.min(B.w, 2); i++) addBox(group, grateMat, 1.2, 0.04, 1.2, B.x * CS + (i + 0.5) * CS * (B.w / 2), top - 0.03, z0 + D / 2);
+  }
   function buildCell(c) {
-    const m = matsFor(c.biome);
+    const pool = c.area === "pool" && c.floorY !== undefined;
+    const m = pool && c.cf > 0 && c.cf < 1 ? cisternMats(c.cf) : matsFor(c.biome);
+    // プール＋地下貯水池：床の高さ（m）。キャットウォークは中央の桟橋だけが +0.35m で、まわりは深水
+    const fy = pool ? (c.catwalk ? -1.25 : POOL_FY(c)) : 0;
     const wh = (c.wallH || 320) * PX;
     const x0 = c.gx * CS, z0 = c.gz * CS, cx = x0 + CS / 2, cz = z0 + CS / 2;
     const group = new THREE.Group();
@@ -1791,7 +2283,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       const floor = new THREE.Mesh(bandPlane, m.floor);
       floor.rotation.x = -Math.PI / 2;
       floor.scale.set(CS, CS, 1);
-      floor.position.set(cx, 0, cz);
+      floor.position.set(cx, fy, cz);
       floor.userData.ao = aoEdges(c, 0.72);
       floor.userData.cellUV = cellUV;
       group.add(floor);
@@ -1802,7 +2294,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (atrium) {
       addBox(group, atriumTopMat, CS, 0.02, CS, cx, wh, cz);
       if ((c.gx + c.gz) % 2 === 0) addLight(cx, 5.2, cz, BIOMES[c.biome]?.light ?? BIOMES.lobby.light, 0.85);
-    } else if (!c.outdoor) {
+    } else if (!c.outdoor && !c.skyOpen) {
       const ceil = new THREE.Mesh(bandPlane, m.ceil);
       ceil.rotation.x = Math.PI / 2;
       ceil.scale.set(CS, CS, 1);
@@ -1815,17 +2307,35 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       if (lp) {
         const lx = cx + lp.dx, lz = cz + lp.dz;
         const pm = lp.state === "off" ? m.lightOff : lp.state === "dim" ? m.lightDim : c.lightBad ? m.lightBad : m.light;
-        addBox(group, pm, lp.rot ? 0.48 : 1.15, 0.04, lp.rot ? 1.15 : 0.48, lx, wh - 0.02, lz);
-        if (lp.state !== "off") {
-          // 地下倉庫は薄暗く（導入ムービーの暗い倉庫）。天井の高い部屋は光を強めに
-          addLight(lx, wh - 0.06, lz, BIOMES[c.biome]?.light ?? 0xfffbe0,
-            (lp.state === "dim" ? 0.3 : 1) * (c.biome === "warehouse" ? 0.32 : wh > 5 ? 1.8 : wh > 3.6 ? 1.3 : 1), !!c.lightBad);
+        if (c.lampY) {
+          // 天井の高い貯水池・キャットウォーク：吊り下げ灯（コードの先の小さな笠）
+          const ly = c.lampY * PX;
+          addBox(group, M.darkSteel, 0.02, wh - ly, 0.02, lx, (wh + ly) / 2, lz);
+          addBox(group, rustMat, 0.42, 0.14, 0.42, lx, ly + 0.07, lz);
+          addBox(group, pm, 0.3, 0.03, 0.3, lx, ly - 0.01, lz);
+          if (lp.state !== "off") addLight(lx, ly - 0.1, lz, 0xd8e2e0, (lp.state === "dim" ? 0.3 : 0.62) * (1 - 0.3 * (c.cf || 0)), !!c.lightBad);
+        } else {
+          addBox(group, pm, lp.rot ? 0.48 : 1.15, 0.04, lp.rot ? 1.15 : 0.48, lx, wh - 0.02, lz);
+          if (lp.state !== "off") {
+            // 地下倉庫は薄暗く（導入ムービーの暗い倉庫）。天井の高い部屋は光を強めに。移行水路は奥（cf → 1）ほど暗い
+            addLight(lx, wh - 0.06, lz, BIOMES[c.biome]?.light ?? 0xfffbe0,
+              (lp.state === "dim" ? 0.3 : 1) * (c.biome === "warehouse" ? 0.32 : wh > 5 ? 1.8 : wh > 3.6 ? 1.3 : 1) * (pool ? 1 - 0.55 * (c.cf || 0) : 1), !!c.lightBad);
+          }
         }
       }
     }
 
+    // プール＋地下貯水池の水面（y = 0 固定）：鏡面＋波動シミュレーションの波紋。排水縦穴には水面が無い
+    if (pool && c.water && !c.drain) {
+      const water = new THREE.Mesh(unitPlane, poolWaterMat(c.cf, fy <= -1 || !!c.catwalk));
+      water.rotation.x = -Math.PI / 2;
+      water.scale.set(CS, CS, 1);
+      water.position.set(cx, 0, cz);
+      water.userData.keepUV = true;
+      water.renderOrder = 1;
+      group.add(water);
+    } else if (c.water && !pool) {
     // 水面（足首まで：2 層。上の澄んだ面 13cm、下の波紋 10cm）
-    if (c.water) {
       const wm = waterMats[c.biome === "reservoir" ? "reservoir" : "pool"];
       wm.forEach((mat, i) => {
         const water = new THREE.Mesh(unitPlane, mat);
@@ -1865,15 +2375,72 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       if (c.walls.E && !c.up?.cap?.E) cr(ct, CS, x0 + CS - ct / 2, cz);
     }
 
+    // プール＋地下貯水池：水面より下の壁（プールの側壁）・隣のマスとの段差の立ち上がり・上るための中段（段差 50cm 超）
+    if (pool && fy < 0) {
+      for (const dir of ["N", "S", "W", "E"]) {
+        const F = edgeFrame(c, dir);
+        if (c.walls[dir]) {
+          edgeBox(group, m.wall, F, -CS / 2, CS / 2, fy, 0.001, 0, WALL_T);
+        } else {
+          const nf = (c.nfy?.[dir] ?? 0) * PX;
+          if (nf <= fy + 0.01) continue;
+          edgeBox(group, m.wall, F, -CS / 2, CS / 2, fy, nf, 0, 0.05);
+          if (nf - fy > 0.5 && !c.catwalk && !c.drain) edgeBox(group, m.floor, F, -0.85, 0.85, fy, fy + (nf - fy) / 2, 0.05, 0.5);
+        }
+      }
+    }
+    if (pool && c.catwalk) {
+      // キャットウォーク：中央の桟橋（幅 1.5m・+0.35m）と開いた辺への腕。外側は深水、縁に手すり。桟橋の外へは出られない
+      const hw = CATWALK_HW, open = new Set(c.catwalk), top = 0.35;
+      addBox(group, m.floor, hw * 2, top + 1.25, hw * 2, cx, (top - 1.25) / 2, cz);
+      const arm = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+      for (const [dir, [ax, az]] of Object.entries(arm)) {
+        const len = CS / 2 - hw;
+        const mx = cx + ax * (hw + len / 2), mz = cz + az * (hw + len / 2);
+        if (open.has(dir)) {
+          addBox(group, m.floor, ax ? len : hw * 2, top + 1.25, ax ? hw * 2 : len, mx, (top - 1.25) / 2, mz);
+          for (const sd of [-1, 1]) {
+            const rx = ax ? mx : cx + sd * hw, rz = ax ? cz + sd * hw : mz;
+            addBox(group, hallRailMat, ax ? len : 0.04, 0.04, ax ? 0.04 : len, rx, top + 1.0, rz);
+            addBox(group, hallRailMat, ax ? len : 0.03, 0.03, ax ? 0.03 : len, rx, top + 0.5, rz);
+          }
+        } else {
+          addBox(group, hallRailMat, ax ? 0.04 : hw * 2, 0.04, ax ? hw * 2 : 0.04, cx + ax * hw, top + 1.0, cz + az * hw);
+          addBox(group, hallRailMat, ax ? 0.03 : hw * 2, 0.03, ax ? hw * 2 : 0.03, cx + ax * hw, top + 0.5, cz + az * hw);
+          solids.push({ cx: mx, cz: mz, hx: ax ? len / 2 : hw, hz: ax ? hw : len / 2 });
+        }
+      }
+      for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const a = CS / 2 - hw;
+        solids.push({ cx: cx + sx * (hw + a / 2), cz: cz + sz * (hw + a / 2), hx: a / 2, hz: a / 2 });
+        addBox(group, hallRailMat, 0.05, 1.0, 0.05, cx + sx * hw, top + 0.5, cz + sz * hw);
+      }
+    }
+    if (pool && c.drain) {
+      // 排水縦穴（-9m）：縁の錆びた枠、隣の水面から流れ落ちる水の膜、底は真っ暗
+      addBox(group, blackMat, CS, 0.02, CS, cx, fy - 0.01, cz);
+      for (const dir of ["N", "S", "W", "E"]) {
+        const F = edgeFrame(c, dir);
+        const nf = (c.nfy?.[dir] ?? 0) * PX;
+        if (!c.walls[dir]) {
+          edgeBox(group, rustMat, F, -CS / 2, CS / 2, nf - 0.12, nf + 0.03, 0, 0.12);
+          if (nf < 0) edgeBox(group, fallMat, F, -CS / 2 + 0.2, CS / 2 - 0.2, fy + 0.5, 0, 0.14, 0.16);
+        }
+      }
+    }
+
     // 天井高の違う部屋の境目：高い側が、低い側の天井から自分の天井まで段差の垂れ壁を下ろす
-    for (const [dir, h2] of Object.entries(c.steps || {})) {
+    // （steps はサーバーから cm で届く。プールだけ m に直して比べる。ほかのエリアは従来どおり）
+    const stepH = (dir) => (pool && c.steps?.[dir] !== undefined ? c.steps[dir] * PX : c.steps?.[dir]);
+    for (const dir of Object.keys(c.steps || {})) {
+      const h2 = stepH(dir);
       if (h2 < topOf(dir)) edgeBox(group, m.wall, edgeFrame(c, dir), -CS / 2, CS / 2, h2, topOf(dir), 0, WALL_T, aoW);
     }
     // 辺の構造（持ち主のセルだけが描く。境目をまたいで両側に厚みを持つものは隣の部屋の高さまで）
     const mOther = c.biome === "warehouse" ? matsFor("lobby").wall : m.wall;
     for (const [dir, kind] of Object.entries(c.edges || {})) {
       const F = edgeFrame(c, dir);
-      const H = Math.min(topOf(dir), c.steps?.[dir] ?? wh);
+      const H = Math.min(topOf(dir), stepH(dir) ?? wh);
       if (kind === "frame") {
         holedWall(group, solids, F, [-DOOR_W / 2, DOOR_W / 2, 0, DOOR_H], H, m.wall, m.wall, aoW);
         casing(group, F, -DOOR_W / 2, DOOR_W / 2, DOOR_H);
@@ -1928,6 +2495,16 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           const a0 = (i / n) * Math.PI, a1 = ((i + 1) / n) * Math.PI;
           const u0 = -Math.cos(a0) * R, u1 = -Math.cos(a1) * R, y = 2.6 - R + Math.min(Math.sin(a0), Math.sin(a1)) * R;
           edgeBox(group, m.wall, F, Math.min(u0, u1), Math.max(u0, u1), Math.max(1.5, y), 2.6, -WALL_T, WALL_T, aoW);
+        }
+      } else if (kind === "arch_low") {
+        // 低いアーチ（幅 1.6m・高さ 2.05m）：狭路・水路の途中をくぐる
+        holedWall(group, solids, F, [-0.8, 0.8, -2, 2.05], H, m.wall, m.wall, aoW);
+        if (fy < 0) for (const [a, b] of [[-CS / 2, -0.8], [0.8, CS / 2]]) edgeBox(group, m.wall, F, a, b, fy, 0.001, -WALL_T, WALL_T);
+        const R = 0.8, n = 6;
+        for (let i = 0; i < n; i++) {
+          const a0 = (i / n) * Math.PI, a1 = ((i + 1) / n) * Math.PI;
+          const u0 = -Math.cos(a0) * R, u1 = -Math.cos(a1) * R, y = 2.05 - R + Math.min(Math.sin(a0), Math.sin(a1)) * R;
+          edgeBox(group, m.wall, F, Math.min(u0, u1), Math.max(u0, u1), Math.max(1.2, y), 2.05, -WALL_T, WALL_T, aoW);
         }
       } else if (kind === "peek") {
         // 覗くだけの高い壁穴（1.95〜2.27m）。奥は真っ暗
@@ -1996,9 +2573,16 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     // 図書館の側廊 2F：吹き抜けに面した辺に手すり（落ちない当たり判定）と、1F の天井〜2F の床のスラブの小口
     for (const dir of Object.keys(c.rail || {})) {
       const F = edgeFrame(c, dir);
-      edgeBox(group, stackRailMat, F, -CS / 2, CS / 2, 1.0, 1.06, 0.02, 0.1);
-      edgeBox(group, stackRailMat, F, -CS / 2, CS / 2, 0.08, 0.12, 0.035, 0.085);
-      for (let u = -CS / 2 + 0.09; u < CS / 2; u += 0.16) edgeBox(group, stackRailMat, F, u - 0.011, u + 0.011, 0.12, 1.0, 0.049, 0.071);
+      // rail[dir] が [u0, u1] なら、その区間は手すりを切る（プールのスライダーの乗り口。当たり判定は切らない）
+      const gap = Array.isArray(c.rail[dir]) ? c.rail[dir] : null;
+      for (const [a, b] of gap ? [[-CS / 2, gap[0]], [gap[1], CS / 2]] : [[-CS / 2, CS / 2]]) {
+        edgeBox(group, stackRailMat, F, a, b, 1.0, 1.06, 0.02, 0.1);
+        edgeBox(group, stackRailMat, F, a, b, 0.08, 0.12, 0.035, 0.085);
+      }
+      for (let u = -CS / 2 + 0.09; u < CS / 2; u += 0.16) {
+        if (gap && u > gap[0] - 0.02 && u < gap[1] + 0.02) continue;
+        edgeBox(group, stackRailMat, F, u - 0.011, u + 0.011, 0.12, 1.0, 0.049, 0.071);
+      }
       edgeBox(group, stackSlabMat, F, -CS / 2, CS / 2, -0.22, 0.0, 0, 0.06);
       edgeSolid(solids, F, -CS / 2, CS / 2, 0, 0.12);
     }
@@ -2013,6 +2597,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
     // 吹き抜けの上の層 3F〜8F（吹き抜けの 1 マス目がまとめて描く。視覚だけで当たり判定なし）
     if (c.atrium) buildAtriumStack(group, c.atrium, S, srnd);
+    if (c.skylight) buildSkylight(group, c.skylight, lights, addLight);
+    if (c.beams) buildBeams(group, c.beams);
+    for (const sl of c.slideMesh || []) buildSlide(group, sl);
 
     // ---- プロップ（自販機は GLB、それ以外は落ち着いた色のパーツで組んだ什器） ----
     for (const p of c.props || []) {
@@ -2046,6 +2633,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           addBox(group, m.wall, pc, CROWN_H, pc, ppx, wh - CROWN_H / 2, ppz).userData.ao = aoCrownAt(wh);
           addShadow(group, pw + 0.65, pw + 0.65, ppx, ppz);
         }
+        if (fy < 0) addBox(group, m.wall, pw, -fy, pw, ppx, fy / 2, ppz);   // 水面の下（深水の底まで）
         solids.push({ cx: ppx, cz: ppz, hx: pw / 2, hz: pw / 2 });
       } else if (p === "desk") {
         // 事務机：壁に背を付け、部屋の隅へ寄せる。向きは数度ずらし、椅子は手前に少し乱れた向きで
@@ -2504,10 +3092,50 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         addBox(group, propMat(0xd9c23a), 0.3, 0.005, 0.17, cx + 0.5, 0.122, sz);
       } else if (p === "house") {
         addHouse(group, c, addLight);
+      } else if (pool && p === "pool_ladder") {
+        // プールの梯子：底からデッキの高さの上まで、手すり 2 本と踏み桟
+        const side = firstWall(c);
+        if (side) {
+          const f = wallFrame(c, side, WALL_T + 0.12);
+          const co = Math.cos(f.ry), si = Math.sin(f.ry), y1 = 1.25;
+          for (const u of [-0.25, 0.25]) addBox(group, ladderMat, 0.04, y1 - fy, 0.04, f.x + u * co, (fy + y1) / 2, f.z - u * si);
+          for (let y = fy + 0.3; y < 0.4; y += 0.28) addBox(group, ladderMat, 0.5, 0.03, 0.04, f.x, y, f.z, f.ry);
+        }
+      } else if (p === "sunk_stair") {
+        // 水中に沈んで途切れる階段：壁際のデッキの高さから水の中へ下り、深水の途中で切れている
+        const side = firstWall(c);
+        if (side) {
+          for (let k = 0; k < 6; k++) {
+            const f = wallFrame(c, side, WALL_T + 0.15 + k * 0.3);
+            const top = 0.35 - k * 0.24;
+            addBox(group, m.wall, 1.4, 0.22, 0.3, f.x, top - 0.11, f.z, f.ry);
+          }
+        }
+      } else if (p === "sluice_gate") {
+        // 制水門：壁の鋼製の枠・半分水に浸かった扉板・ハンドル
+        const side = firstWall(c);
+        if (side) {
+          const f = wallFrame(c, side, WALL_T + 0.08), co = Math.cos(f.ry), si = Math.sin(f.ry);
+          const at = (u, d = 0) => [f.x + u * co + d * si, f.z - u * si + d * co];
+          for (const u of [-0.95, 0.95]) { const [x, z] = at(u); addBox(group, rustMat, 0.16, 3.8 - fy, 0.16, x, (fy + 3.8) / 2, z, f.ry); }
+          let [x, z] = at(0);
+          addBox(group, rustMat, 2.1, 0.22, 0.22, x, 3.7, z, f.ry);
+          addBox(group, M.darkSteel, 1.74, 1.35 - fy, 0.05, x, (fy + 1.35) / 2, z, f.ry);
+          [x, z] = at(1.35, 0.25);
+          addBox(group, rustMat, 0.12, 1.0 - fy, 0.12, x, (fy + 1.0) / 2, z, f.ry);
+          const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.03, 6, 18), rustMat);
+          wheel.position.set(x, 1.12, z);
+          wheel.rotation.x = -Math.PI / 2;
+          wheel.userData.keepUV = true;
+          group.add(wheel);
+        }
+      } else if (p === "drain_shaft") {
+        // 排水縦穴の上の格子の名残（中央は抜けている）
+        for (const sd of [-1, 1]) addBox(group, grateMat, CS - 0.3, 0.04, 0.06, cx, -0.06, cz + sd * (CS / 2 - 0.25));
       } else if (p === "pool_float") {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.1, 8, 16), propMat(0xd98a9c));
         ring.rotation.x = -Math.PI / 2;
-        ring.position.set(cx + (rr(3) - 0.5) * 1.5, WATER_Y[0] + 0.03, cz + (rr(5) - 0.5) * 1.5);
+        ring.position.set(cx + (rr(3) - 0.5) * 1.5, pool ? 0.04 : WATER_Y[0] + 0.03, cz + (rr(5) - 0.5) * 1.5);
         ring.userData.keepUV = true;
         group.add(ring);
       } else if (p === "streetlamp") {
@@ -2728,7 +3356,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     const built = buildCell(c);
     built.isStair = !!c.stair;
     // 図書館の吹き抜け室：1F と側廊 2F は互いに見えるので、どちらの階にいても両方描き、照明も両方の階で使う
-    built.open = c.zone === "lib_atrium";
+    // プールの吹き抜けホール（階段・2F の連絡橋）も同じ
+    built.open = c.zone === "lib_atrium" || (c.area === "pool" && c.zone === "hall");
     for (const L of built.lights) L.lv = c.stair || built.open ? -1 : 0;
     scene.add(built.group);
     if (c.up?.kind === "floor") {
@@ -2751,6 +3380,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     solidsByCell.set(key, built.solids);
     lightsDirty = true;
     if (built.shelf || built.upper?.shelf) shelfDirty = true;
+    if (c.area === "pool" && c.floorY !== undefined) { poolCells.set(key, c); wave.maskDirty = true; }
   }
   let floorView = { level: 0, show1: true, show2: false };
   function applyFloorView(b) {
@@ -2779,6 +3409,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     for (const a of built.anchors) instancers[a.kind].remove(a.anchor);
     mounted.delete(key);
     solidsByCell.delete(key);
+    if (poolCells.delete(key)) wave.maskDirty = true;
     if (built.shelf || built.upper?.shelf) shelfDirty = true;
     lightsDirty = true;
   }
@@ -3119,6 +3750,16 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     const fov = camera.fov + (target - camera.fov) * 0.2;
     if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
+    // プール＋地下貯水池：波動シミュレーションを進め、水面の鏡像を描く（ほかのエリアでは止める）
+    const wasActive = wave.active;
+    wave.active = poolCells.size > 0;
+    if (wave.active) {
+      if (!wasActive) clearWave();
+      stepWave(dtr, camera.position.x, camera.position.z);
+      waterUniforms.uTime.value = now / 1000;
+      renderMirror();
+    }
+
     renderer.info.reset();
     composer.render();
     if (debugEl) updateDebug(now);
@@ -3146,7 +3787,15 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   function setExposure(k) { renderer.toneMappingExposure = BASE_EXPOSURE * k; }
 
   // エリアの入れ替え：展開中のセルをすべて外し、扉の状態も忘れる（新しいエリアの同じ座標に持ち越さない）
+  function clearWave() {
+    if (waveRT) for (const rt of waveRT) { renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); }
+    renderer.setRenderTarget(null);
+    wave.pending.length = 0;
+    wave.events.forEach((e) => e.set(0, 0, -100, 0));
+    wave.maskDirty = true;
+  }
   function resetWorld() {
+    hideSlideTube();
     clearWakeBed();
     for (const key of [...mounted.keys()]) unmountCell(key);
     doorOpen.clear();
@@ -3178,6 +3827,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         wakeBed: wakeBed ? { x: wakeBed.anchor.position.x / PX, z: wakeBed.anchor.position.z / PX, ry: wakeBed.anchor.rotation.y } : null };
     },
     pressElevator() { elevPressedAt = performance.now(); },
+    waveDrop, waveProbe, showSlideTube, hideSlideTube,
+    waveInfo: () => ({ mode: wave.mode, active: wave.active, floatRT: waveFloat, n: WAVE_N, size: WAVE_SIZE, hz: WAVE_HZ, steps: wave.steps, drops: wave.drops,
+      maskWater: wave.maskWater, recenters: wave.recenters, origin: wave.origin.toArray(), mirror: mirror.on, mirrorRenders: mirror.renders, poolCells: poolCells.size }),
     rendererInfo: () => ({ powerPreference: renderer.getContext().getContextAttributes()?.powerPreference ?? null, fogNear: scene.fog.near, fogFar: scene.fog.far,
       cam: camera.position.toArray(), quat: camera.quaternion.toArray(),
       // 7 API の画像・本：置いた数（読み込み中のセル）と、画像の枠のマテリアルを使うシーン内のメッシュ数

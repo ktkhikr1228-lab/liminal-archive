@@ -195,6 +195,10 @@ import { createWorld, STAIR } from "./three_world.js";
   const FLOOR_H = 360;               // 2 階の床の高さ（cm）。layout.php の FLOOR_H と揃える
   const UPPER_Y = FLOOR_H - 60;
   const STEP = 45;                   // 段差として上り下りできる高さ（cm）
+  // プール＋地下貯水池：床の高さ c.floorY（cm、水面 0）。プールの縁・中段から上れる段差は 100cm まで（pool_map.php の POOL_CLIMB）
+  const POOL_CLIMB = 100;
+  const DRAIN_WARP_Y = -400;         // 排水縦穴（-9m）をここまで落ちたら別エリアへ
+  const wetAt = (c) => !!c?.water && (c.floorY ?? 0) < 0;
   const OPP = { N: "S", S: "N", W: "E", E: "W" };
   const ALL_WALLS = { N: true, S: true, W: true, E: true };
   // 階段のセル上の段の高さ（cm）。階段室は壁から壁までが段
@@ -246,7 +250,7 @@ import { createWorld, STAIR } from "./three_world.js";
   function groundAt(x, z, y) {
     const c = cellAt(x, z);
     if (!c) return 0;
-    let g = 0;
+    let g = c.floorY ?? 0;
     if (c.up?.kind === "floor" && y >= (c.up.floorH || FLOOR_H) - STEP) g = c.up.floorH || FLOOR_H;
     if (c.stair) {
       const hs = stairAt(c, x, z);
@@ -263,6 +267,8 @@ import { createWorld, STAIR } from "./three_world.js";
     // 階段：今の足元から上れる高さの段まで（階段室の両側は壁）
     if (cell.stair && stairAt(cell, x, z) > y + STEP) return false;
     if (upper && !cell.up) return false;
+    // プール：今の足元から POOL_CLIMB より高い床（深水 → デッキなど）には上がれない
+    if (!upper && cell.floorY !== undefined && cell.floorY > y + POOL_CLIMB) return false;
     const W = wallsOf(cell, upper);
     const margin = 52;
     const lx = x - gx * CS, lz = z - gz * CS;
@@ -349,6 +355,108 @@ import { createWorld, STAIR } from "./three_world.js";
     }
   }
 
+  // ---- ウォータースライダー（プール＋地下貯水池） ----
+  // 経路（m の点列）に沿って滑る。速さは傾きで増減（3.5〜13 m/s）、A/D で樋の中を左右に寄れる・W/S で少しだけ加減速。
+  // 終点で経路の外へ放り出され、重力で深水へ着水（大きな波紋・水しぶき）。暗闇のドロップは経路全体を閉じた管で覆う
+  const SLIDE_CURVE = { kind: "slide", label: "[E] 湾曲スライダーで滑り降りる" };
+  const SLIDE_DROP = { kind: "slide", label: "[E] 暗闇のスライダーへ飛び込む" };
+  let slideRide = null;      // { id, pts, cum, total, s, v, lat, dark }
+  function startSlide(sl) {
+    if (!sl || slideRide || phase !== "play") return;
+    const pts = sl.path.map(([x, y, z]) => ({ x: x * 100, y: y * 100, z: z * 100 }));
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
+    slideRide = { id: sl.id, pts, cum, total: cum[cum.length - 1], s: 0, v: 300, lat: 0, dark: sl.id === "drop", t0: performance.now() };
+    if (slideRide.dark) world.showSlideTube(sl.path.slice(0, sl.tube || sl.path.length));
+    slideRide.tubeEnd = sl.tube ? slideRide.cum[sl.tube - 1] : slideRide.total;
+    keys.clear();
+    velY = 0; airborne = false;
+    playSplash(0.25);
+  }
+  function slideAt(s) {
+    const R = slideRide, P = R.pts;
+    let i = 1;
+    while (i < P.length - 1 && R.cum[i] < s) i++;
+    const seg = R.cum[i] - R.cum[i - 1] || 1, t = Math.min(1, Math.max(0, (s - R.cum[i - 1]) / seg));
+    const a = P[i - 1], b = P[i];
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, dx: (b.x - a.x) / seg, dy: (b.y - a.y) / seg, dz: (b.z - a.z) / seg };
+  }
+  function updateSlide(dt, f, side) {
+    const R = slideRide;
+    const p0 = slideAt(R.s);
+    // 傾き（下りの sin）で加速、摩擦で減速。W/S で ±150cm/s²
+    R.v = Math.min(1300, Math.max(R.dark ? 750 : 350, R.v + (980 * Math.max(-0.2, -p0.dy) - 120 + f * 150) * dt));
+    R.s = Math.min(R.total, R.s + R.v * dt);
+    R.lat = Math.max(-22, Math.min(22, R.lat + side * 60 * dt - R.lat * 1.5 * dt));
+    const p = slideAt(R.s);
+    const hl = Math.hypot(p.dx, p.dz) || 1;
+    const yaw = (Math.atan2(p.dx / hl, -p.dz / hl) * 180) / Math.PI;
+    let dy = (((yaw - camYaw) % 360) + 540) % 360 - 180;
+    camYaw = (camYaw + dy * Math.min(1, dt * 6) + 360) % 360;
+    camPitch += (Math.max(-35, Math.min(5, (Math.atan2(p.dy, hl) * 180) / Math.PI * 0.8)) - camPitch) * Math.min(1, dt * 4);
+    const rad = (camYaw * Math.PI) / 180;
+    camX = p.x + Math.cos(rad) * R.lat;
+    camZ = p.z + Math.sin(rad) * R.lat;
+    posY = p.y - 10;
+    eyeDrop += (0.85 - eyeDrop) * Math.min(1, dt * 6);    // 座った姿勢
+    stepPhase += dt * 4;
+    if (R.dark && R.s >= R.tubeEnd) world.hideSlideTube();   // 管を抜けたら外が見える
+    if (R.s >= R.total - 0.5) endSlide(p);
+    return true;
+  }
+  function endSlide(p) {
+    const R = slideRide;
+    slideRide = null;
+    world.hideSlideTube();
+    eyeDrop = 0;
+    // 放り出される：前へ少し飛び、重力で深水へ。着水点に大きな波紋（周りにも数か所）
+    const hl = Math.hypot(p.dx, p.dz) || 1;
+    camX = p.x + (p.dx / hl) * 40; camZ = p.z + (p.dz / hl) * 40;
+    posY = Math.max(p.y, 20);
+    velY = 260; airborne = true;
+    world.waveDrop(camX, camZ, 0.6, 1.3);
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2;
+      world.waveDrop(camX + Math.cos(a) * 90, camZ + Math.sin(a) * 90, 0.12, 0.4);
+    }
+    playSplash(1);
+    lastSlide = { id: R.id, at: [camX, camZ], t: performance.now(), dur: (performance.now() - R.t0) / 1000 };
+  }
+  let lastSlide = null;
+  const playSplash = (v = 1) => { burst(900 + Math.random() * 300, 0.6, 0.12 * v, 0.005, 0.5 + v * 0.4); burst(260, 0.8, 0.08 * v, 0.01, 0.35); };
+
+  // ---- 水滴と、近くの融合体が起こす波紋 ----
+  let dripIn = 0.8, entityRippleIn = 0;
+  function updatePoolAmbience(dt) {
+    // 天井や配管から定期的に落ちる水滴（周り 10m の水のマス）
+    dripIn -= dt;
+    if (dripIn <= 0) {
+      dripIn = 0.5 + Math.random() * 1.1;
+      for (let t = 0; t < 6; t++) {
+        const x = camX + (Math.random() - 0.5) * 2000, z = camZ + (Math.random() - 0.5) * 2000;
+        const c = cellAt(x, z);
+        if (!wetAt(c) || c.drain) continue;
+        world.waveDrop(x, z, 0.035 + Math.random() * 0.03, 0.18);
+        drips++;
+        if (Math.hypot(x - camX, z - camZ) < 700) burst(1500 + Math.random() * 900, 4, 0.02, 0.002, 0.12);
+        break;
+      }
+    }
+    // 融合体：視界の外でも、25m 以内で水の中を動いていれば波紋
+    entityRippleIn -= dt;
+    if (entity.active && entityRippleIn <= 0) {
+      entityRippleIn = 0.35;
+      const d = Math.hypot(entity.x - camX, entity.z - camZ);
+      const ec = cellAt(entity.x, entity.z);
+      if (d < 2500 && wetAt(ec) && (entity.x !== entity.px || entity.z !== entity.pz)) {
+        world.waveDrop(entity.x, entity.z, 0.07, 0.55);
+        entityRipples++;
+      }
+      entity.px = entity.x; entity.pz = entity.z;
+    }
+  }
+  let drips = 0, entityRipples = 0;
+
   // ---- ジャンプ・重力 ----
   const GRAVITY = 980;     // 重力加速度（cm/s²）
   const JUMP_V = 390;      // Space で跳ぶ初速（cm/s）。跳び上がる高さ ≒ 78cm
@@ -393,7 +501,12 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     if (posY <= g + STEP && velY >= 0) {
       if (airborne) {
-        // 着地：膝が沈む
+        // 着地：膝が沈む。水の中なら水しぶきと波紋（強く落ちるほど大きい）
+        const lc = cellAt();
+        if (wetAt(lc) && velY > 150) {
+          world.waveDrop(camX, camZ, Math.min(0.5, 0.06 + velY / 3000), Math.min(1.2, 0.35 + velY / 2000));
+          playSplash(Math.min(1, velY / 900));
+        }
         airborne = false;
         if (velY > 450) { landDip = Math.min(0.55, velY / 1600); playStep(1); }
         else if (velY > 250) playStep(0.6);
@@ -533,6 +646,15 @@ import { createWorld, STAIR } from "./three_world.js";
         const at = world.interactPoint(key) || { x: (c.gx + 0.5) * CS, z: (c.gz + 0.5) * CS };
         const d = Math.hypot(at.x - camX, at.z - camZ);
         if (d < best) { best = d; activeInteract = c.interact; activeInteractKey = key; }
+      }
+    }
+    // プールの 2F の連絡橋：スライダーの乗り口
+    if (!activeInteract && !slideRide && area === "pool" && posY >= UPPER_Y) {
+      const sc = cellAt();
+      const sl = sc?.slide;
+      if (sl && Math.hypot(sl.at[0] * 100 - camX, sl.at[2] * 100 - camZ) < 160) {
+        activeInteract = sl.id === "drop" ? SLIDE_DROP : SLIDE_CURVE;
+        activeInteractKey = `${sc.gx},${sc.gz}`;
       }
     }
     // 無限図書館の壁はすべて本棚：ほかに手の届く対象が無ければ、正面の本棚の壁からどこでも [E] で青空文庫を 1 冊抜き出せる
@@ -982,6 +1104,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "light_switch") { pressLightSwitch(performance.now()); return; }
     if (it.kind === "steel_door") { if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); } return; }
     if (it.kind === "elevator") { callElevator(it); return; }
+    if (it.kind === "slide") { startSlide(cellMap.get(key)?.slide); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
     if (it.kind === "logbook") { openBook("logs"); return; }
     if (it.kind === "ownlog") { openBook("own"); return; }
@@ -1352,7 +1475,9 @@ import { createWorld, STAIR } from "./three_world.js";
       if (fatigueEl) fatigueEl.style.opacity = fatigueLevel.toFixed(3);
 
       let moved = false;
-      if (gravMode) {
+      if (slideRide) {
+        moved = updateSlide(dt, f, s);
+      } else if (gravMode) {
         // 壁歩き・天井・回転中：接平面の移動と up 沿いの重力（従来の床・階段の判定は使わない）
         const cur = cellAt();
         const dist = (wantSprint ? 780 : exhausted ? 330 : 500) * (cur?.water ? 0.82 : 1.0) * dt;
@@ -1367,7 +1492,8 @@ import { createWorld, STAIR } from "./three_world.js";
       } else if (moving) {
         const len = Math.hypot(f, s), rad = (camYaw * Math.PI) / 180;
         const cur = cellAt();
-        const waterMul = cur?.water ? 0.82 : 1.0;     // 足首までの水は少しだけ重い
+        // 水の中は重い（浅瀬 0.8・深水 0.6）。プールのデッキ・キャットウォークは普通
+        const waterMul = area === "pool" ? (wetAt(cur) ? ((cur.floorY ?? 0) <= -100 ? 0.6 : 0.8) : 1.0) : cur?.water ? 0.82 : 1.0;
         const dist = (wantSprint ? 780 : exhausted ? 330 : 500) * waterMul * dt;
         const dx = (Math.sin(rad) * (f / len) + Math.cos(rad) * (s / len)) * dist;
         const dz = (-Math.cos(rad) * (f / len) + Math.sin(rad) * (s / len)) * dist;
@@ -1380,7 +1506,12 @@ import { createWorld, STAIR } from "./three_world.js";
           obs.dist += d / 100;
           const prev = Math.floor(stepPhase / Math.PI);
           stepPhase += (wantSprint ? 16 : exhausted ? 9.5 : 12) * dt;
-          if (Math.floor(stepPhase / Math.PI) !== prev) playStep(cur?.water ? 0.6 : 0.3);
+          if (Math.floor(stepPhase / Math.PI) !== prev) {
+            const wet = area === "pool" ? wetAt(cur) && posY < 20 : cur?.water;
+            playStep(wet ? 0.6 : 0.3);
+            // 浅瀬・水の中を歩くと足元に波紋（走ると強い）
+            if (area === "pool" && wet) world.waveDrop(camX + Math.sin(rad) * 25, camZ - Math.cos(rad) * 25, wantSprint ? 0.09 : 0.055, 0.3);
+          }
         }
       }
       // 異常区画での立ち止まり（2.5 秒以上止まったら 1 回）
@@ -1391,8 +1522,13 @@ import { createWorld, STAIR } from "./three_world.js";
       }
       bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
-      if (!gravMode) { updateVertical(dt); updateStairs(); }
+      if (!gravMode && !slideRide) { updateVertical(dt); updateStairs(); }
       applyCamera();
+      if (area === "pool") {
+        updatePoolAmbience(dt);
+        // 排水縦穴：-4m より深く落ちたら別エリアへ
+        if (phase === "play" && posY < DRAIN_WARP_Y && cellAt()?.drain) startTransition("fall");
+      }
       // 床の穴：中心から 45cm 以内に踏み込むと落ちる（ジャンプで上昇中・重力が回っている間は落ちない）
       const c = cellAt();
       if (phase === "play" && !gravMode && posY < 30 && velY >= 0 && c?.props?.includes("floor_hole")
@@ -1402,7 +1538,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (phase === "ride") updateRide(now);
     if (trans) {
       updateTransition(now);
-      if (phase === "fall" || phase === "caught") world.setCamera(camX, camZ, camYaw, camPitch, 0, 0, eyeDrop);
+      if (phase === "fall" || phase === "caught") world.setCamera(camX, camZ, camYaw, camPitch, 0, 0, eyeDrop - Math.min(0, posY) / 100);
     }
     world.render(now);
     requestAnimationFrame(loop);
@@ -1427,6 +1563,10 @@ import { createWorld, STAIR } from "./three_world.js";
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
     findWakeSpot,
     setStamina(v) { stamina = v; exhausted = v <= 1; },
+    // プール：スライダー（滑走中の状態・最後の着水）、波紋の発生源の数
+    slide: () => ({ ride: slideRide ? { id: slideRide.id, s: Math.round(slideRide.s), total: Math.round(slideRide.total), v: Math.round(slideRide.v) } : null, last: lastSlide }),
+    startSlide: (key) => startSlide(cellMap.get(key)?.slide),
+    ripples: () => ({ drips, entityRipples }),
   };
 
   requestAnimationFrame(loop);
