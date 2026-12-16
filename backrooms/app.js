@@ -547,25 +547,118 @@ import { createWorld, STAIR } from "./three_world.js";
     gravMode = false; velUp = 0;
     world.setGravityQuat(gravityQuat);
   }
-  // 体（足元〜頭、太さ GRAV_R）を今のセルの箱に収める。押し戻しが up 向きなら接地、逆向きなら頭を打った
-  const GRAV_R = 52;   // canStand の壁の margin と同じ（普通の重力へ戻った瞬間に壁へ食い込んでいないように）
-  function collideGravity() {
-    const hx = camX + playerUp.x * HEAD_H, hy = posY + playerUp.y * HEAD_H, hz = camZ + playerUp.z * HEAD_H;
-    const c = cellAt((camX + hx) / 2, (camZ + hz) / 2) || cellAt();
-    if (!c) return { x: 0, y: 0, z: 0 };
-    const x0 = c.gx * CS, z0 = c.gz * CS, W = c.walls || {};
-    const lo = { x: W.W ? x0 : -Infinity, y: 0, z: W.N ? z0 : -Infinity };
-    const hi = { x: W.E ? x0 + CS : Infinity, y: c.outdoor ? Infinity : c.wallH || 340, z: W.S ? z0 + CS : Infinity };
-    const feet = { x: camX, y: posY, z: camZ }, head = { x: hx, y: hy, z: hz };
-    const push = { x: 0, y: 0, z: 0 };
-    for (const a of ["x", "y", "z"]) {
-      const m = GRAV_R * (1 - Math.abs(playerUp[a])) + 2 * Math.abs(playerUp[a]);
-      const mn = Math.min(feet[a], head[a]) - m, mx = Math.max(feet[a], head[a]) + m;
-      if (mn < lo[a]) push[a] = lo[a] - mn;
-      else if (mx > hi[a]) push[a] = hi[a] - mx;
+  // ---- 回転重力中の当たり判定：体を up 沿いの 3 つの球（足・腰・頭、半径 GRAV_R）で近似し、周りのセルの箱（cm）から押し出す ----
+  // 箱：セルの床・天井・壁（穴は切り抜く）・段差の垂れ壁・2F の床と壁と手すり（cellBoxes）＋サーバーの hbox（病院の 3F・扉の廊下・ホールの天井・ベッド等）。
+  // 押し出しが up 向きなら接地、逆向きなら頭を打った。1 フレームの移動は 15cm 以下の小さな段に分けて、薄い壁や床を抜けないようにする
+  const GRAV_R = 34;
+  const WALL_T_CM = 8;
+  const boxCache = new WeakMap();
+  const hospDoorOpen = new Set();   // 開けた扉の廊下の扉（番号）。当たり判定から外す
+  function edgeBoxes(out, c, dir, ya, yb, hole, yBase = 0) {
+    const x0 = c.gx * CS, z0 = c.gz * CS, x1 = x0 + CS, z1 = z0 + CS, T = WALL_T_CM;
+    const strip = (ua, ub, y0, y1) => {
+      if (ub - ua < 0.5 || y1 - y0 < 0.5) return;
+      if (dir === "N") out.push([x0 + ua, y0, z0, x0 + ub, y1, z0 + T]);
+      else if (dir === "S") out.push([x0 + ua, y0, z1 - T, x0 + ub, y1, z1]);
+      else if (dir === "W") out.push([x0, y0, z0 + ua, x0 + T, y1, z0 + ub]);
+      else out.push([x1 - T, y0, z0 + ua, x1, y1, z0 + ub]);
+    };
+    if (!hole) { strip(0, CS, ya, yb); return; }
+    const ua = CS / 2 + hole[0] * 100, ub = CS / 2 + hole[1] * 100, ha = yBase + hole[2] * 100, hb = yBase + hole[3] * 100;
+    strip(0, ua, ya, yb);
+    strip(ub, CS, ya, yb);
+    strip(ua, ub, ya, ha);
+    strip(ua, ub, hb, yb);
+  }
+  function cellBoxes(c) {
+    let out = boxCache.get(c);
+    if (out) return out;
+    out = [];
+    if (!c.hv && !c.outdoor) {
+      const x0 = c.gx * CS, z0 = c.gz * CS, x1 = x0 + CS, z1 = z0 + CS;
+      const fy = c.floorY ?? 0, wh = c.wallH || 340, FH = c.up?.floorH || FLOOR_H;
+      out.push([x0, fy - 40, z0, x1, fy, z1]);
+      if (!c.skyOpen) out.push(c.up?.kind === "floor" ? [x0, wh, z0, x1, FH, z1] : [x0, wh, z0, x1, wh + 40, z1]);
+      for (const d of ["N", "S", "W", "E"]) {
+        if (c.walls?.[d]) edgeBoxes(out, c, d, fy - 40, wh + 40, c.holes?.[d]);
+        const nh = c.steps?.[d];
+        if (!c.walls?.[d] && nh !== undefined && nh < wh) edgeBoxes(out, c, d, nh, wh + 40);
+      }
+      const U = c.up;
+      if (U?.kind === "floor") {
+        const top = FH + (U.wallH || 300);
+        for (const d of ["N", "S", "W", "E"]) {
+          if (U.walls?.[d]) edgeBoxes(out, c, d, FH, top + 40, U.holes?.[d], FH);
+          const r = U.rail?.[d];
+          if (r === true) edgeBoxes(out, c, d, FH, FH + 105);
+          else if (Array.isArray(r)) edgeBoxes(out, c, d, FH, FH + 105, [r[0], r[1], 0, 1.05], FH);
+        }
+        if (!U.skyOpen) out.push([x0, top, z0, x1, top + 40, z1]);
+      }
     }
-    camX += push.x; posY += push.y; camZ += push.z;
-    return push;
+    boxCache.set(c, out);
+    return out;
+  }
+  const _boxes = [];
+  function gravBoxes() {
+    _boxes.length = 0;
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const c = cellMap.get(`${gx + dx},${gz + dz}`);
+        if (!c) continue;
+        for (const b of cellBoxes(c)) _boxes.push(b);
+        for (const h of c.hbox || []) if (h.door === undefined || !hospDoorOpen.has(h.door)) _boxes.push(h.b);
+      }
+    }
+    return _boxes;
+  }
+  // 球の中心 (sx, sy, sz) を箱から押し出す量
+  const _push = [0, 0, 0];
+  function spherePush(sx, sy, sz, b) {
+    const qx = Math.max(b[0], Math.min(sx, b[3])), qy = Math.max(b[1], Math.min(sy, b[4])), qz = Math.max(b[2], Math.min(sz, b[5]));
+    const dx = sx - qx, dy = sy - qy, dz = sz - qz, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= GRAV_R * GRAV_R) return false;
+    if (d2 > 1e-6) {
+      const d = Math.sqrt(d2), k = (GRAV_R - d) / d;
+      _push[0] = dx * k; _push[1] = dy * k; _push[2] = dz * k;
+      return true;
+    }
+    // 中心が箱の中：いちばん浅い面から外へ
+    const pen = [sx - b[0], b[3] - sx, sy - b[1], b[4] - sy, sz - b[2], b[5] - sz];
+    let i = 0;
+    for (let j = 1; j < 6; j++) if (pen[j] < pen[i]) i = j;
+    _push[0] = _push[1] = _push[2] = 0;
+    _push[i >> 1] = (i % 2 ? 1 : -1) * (pen[i] + GRAV_R);
+    return true;
+  }
+  let gravHits = 0;
+  function collideGravity() {
+    const boxes = gravBoxes();
+    let grounded = false, head = false;
+    for (let it = 0; it < 2; it++) {
+      for (const k of [GRAV_R, HEAD_H * 0.5, HEAD_H - GRAV_R]) {
+        for (const b of boxes) {
+          const sx = camX + playerUp.x * k, sy = posY + playerUp.y * k, sz = camZ + playerUp.z * k;
+          if (!spherePush(sx, sy, sz, b)) continue;
+          camX += _push[0]; posY += _push[1]; camZ += _push[2];
+          gravHits++;
+          const len = Math.hypot(_push[0], _push[1], _push[2]) || 1;
+          const along = (_push[0] * playerUp.x + _push[1] * playerUp.y + _push[2] * playerUp.z) / len;
+          if (along > 0.5) grounded = true;
+          else if (along < -0.5) head = true;
+        }
+      }
+    }
+    return { grounded, head };
+  }
+  // 普通の重力の判定（updateVertical / canStand）へ戻ってよい場所か。病院の 3F・3F だけのマス・壁のくぼみの中は回転重力の判定のまま
+  function classicOK() {
+    if (area !== "hospital") return true;
+    const c = cellAt();
+    if (!c || c.hv || posY > FLOOR_H + 60) return false;
+    const y = Math.min(posY, UPPER_Y - 1);
+    return gravGrounded && canStand(camX, camZ, posY >= UPPER_Y ? posY : y) && Math.abs(posY - groundAt(camX, camZ, posY)) < 25;
   }
   function updateGravity(dt, f, s, dist) {
     gravityQuat.rotateTowards(targetQuat, GRAV_TURN * dt);
@@ -575,16 +668,21 @@ import { createWorld, STAIR } from "./three_world.js";
     const rad = (camYaw * Math.PI) / 180, len = Math.hypot(f, s) || 1;
     _mv.set(Math.sin(rad) * f / len + Math.cos(rad) * s / len, 0, -Math.cos(rad) * f / len + Math.sin(rad) * s / len)
       .multiplyScalar(f || s ? dist : 0).applyQuaternion(gravityQuat);
-    velUp -= GRAVITY * dt;
+    velUp = Math.max(-1000, velUp - GRAVITY * dt);
     _v.copy(playerUp).multiplyScalar(velUp * dt).add(_mv);
-    camX += _v.x; posY += _v.y; camZ += _v.z;
-    const p = collideGravity();
-    const along = p.x * playerUp.x + p.y * playerUp.y + p.z * playerUp.z;
-    gravGrounded = along > 0.01;
-    if (along > 0.01 && velUp < 0) velUp = 0;      // 着地
-    if (along < -0.01 && velUp > 0) velUp = 0;     // 頭を打った
-    // 普通の重力に戻り切ったら、残った yaw の回りを視点の向きへ移して従来の判定へ戻す
-    if (targetUp.distanceTo(UP0) < 1e-6 && gravityQuat.angleTo(targetQuat) < 1e-4) {
+    const x0 = camX, y0 = posY, z0 = camZ;
+    const n = Math.min(10, Math.max(1, Math.ceil(_v.length() / 15)));
+    let grounded = false, head = false;
+    for (let i = 0; i < n; i++) {
+      camX += _v.x / n; posY += _v.y / n; camZ += _v.z / n;
+      const r = collideGravity();
+      grounded ||= r.grounded; head ||= r.head;
+    }
+    gravGrounded = grounded;
+    if (grounded && velUp < 0) velUp = 0;      // 着地
+    if (head && velUp > 0) velUp = 0;          // 頭を打った
+    // 普通の重力に戻り切り、従来の判定で扱える場所なら、残った yaw の回りを視点の向きへ移して従来の判定へ戻す
+    if (targetUp.distanceTo(UP0) < 1e-6 && gravityQuat.angleTo(targetQuat) < 1e-4 && classicOK()) {
       const yawRes = 2 * Math.atan2(targetQuat.y, targetQuat.w);
       camYaw = (((camYaw - (yawRes * 180) / Math.PI) % 360) + 360) % 360;
       velY = -velUp;
@@ -597,7 +695,34 @@ import { createWorld, STAIR } from "./three_world.js";
         camX += (tx / d) * Math.min(d, 10); camZ += (tz / d) * Math.min(d, 10);
       }
     }
-    return Math.hypot(_mv.x, _mv.y, _mv.z);
+    return Math.hypot(camX - x0, posY - y0, camZ - z0) > 0.01 && (f || s) ? Math.hypot(_mv.x, _mv.y, _mv.z) : 0;
+  }
+
+  // ---- 病院：重力の切り替えゾーン（hz）と落下ワープ（hw） ----
+  // ゾーン：足元が箱の中、今の目標の上方向が from、move があればその向きへ歩いているとき → up へ回す。snapZ は穴の中央へ寄せる
+  let zoneFired = 0, lastZone = null;
+  const inBox = (b, x, y, z) => x >= b[0] && x <= b[3] && y >= b[1] && y <= b[4] && z >= b[2] && z <= b[5];
+  function checkHospZones(mx, my, mz) {
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+    const ml = Math.hypot(mx, my, mz);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const c = cellMap.get(`${gx + dx},${gz + dz}`);
+        for (const w of c?.hw || []) {
+          if (inBox(w, camX, posY, camZ) && phase === "play") { startTransition("fall"); return; }
+        }
+        for (const z of c?.hz || []) {
+          if (z.from[0] * targetUp.x + z.from[1] * targetUp.y + z.from[2] * targetUp.z < 0.999) continue;
+          if (!inBox(z.b, camX, posY, camZ)) continue;
+          if (z.move && !(ml > 0.01 && (mx * z.move[0] + my * z.move[1] + mz * z.move[2]) / ml > 0.5)) continue;
+          if (z.snapZ !== undefined) camZ = z.snapZ;
+          setGravityUp(z.up[0], z.up[1], z.up[2]);
+          zoneFired++;
+          lastZone = { b: z.b, up: z.up, t: performance.now() };
+          return;
+        }
+      }
+    }
   }
 
   // ---- 1 階 / 2 階の描き分け：1 階にいる間は 2 階を描かない（階段室の 2 マス以内に近づいたら両方描く） ----
@@ -657,6 +782,11 @@ import { createWorld, STAIR } from "./three_world.js";
         activeInteractKey = `${sc.gx},${sc.gz}`;
       }
     }
+    // 歪な病院：扉の廊下の床（元の壁）の扉。視線の先 2.3m 以内の閉じた扉
+    if (!activeInteract && area === "hospital" && gravMode) {
+      const d = hospDoorAhead();
+      if (d) { activeInteract = { kind: "hdoor", label: "[E] 扉を開ける", i: d.i }; activeInteractKey = `hd${d.i}`; }
+    }
     // 無限図書館の壁はすべて本棚：ほかに手の届く対象が無ければ、正面の本棚の壁からどこでも [E] で青空文庫を 1 冊抜き出せる
     if (!activeInteract) {
       const shelfKey = shelfWallAhead();
@@ -668,6 +798,26 @@ import { createWorld, STAIR } from "./three_world.js";
       interactPrompt.textContent = show ? label : "";
       interactPrompt.classList.toggle("hidden", !show);
     }
+  }
+  const _fw = new THREE.Vector3();
+  function hospDoorAhead() {
+    const ex = camX + playerUp.x * 160, ey = posY + playerUp.y * 160, ez = camZ + playerUp.z * 160;
+    const yr = (camYaw * Math.PI) / 180, pr = (camPitch * Math.PI) / 180;
+    _fw.set(Math.sin(yr) * Math.cos(pr), Math.sin(pr), -Math.cos(yr) * Math.cos(pr)).applyQuaternion(gravityQuat);
+    const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
+    let best = null, bd = -1;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const d of cellMap.get(`${gx + dx},${gz + dz}`)?.hd || []) {
+          if (hospDoorOpen.has(d.i)) continue;
+          const tx = d.p[0] - ex, ty = d.p[1] - ey, tz = d.p[2] - ez, dist = Math.hypot(tx, ty, tz);
+          // 視線の向きにいちばん近い扉（足の下の扉より、見ている先の扉）
+          const dot = (tx * _fw.x + ty * _fw.y + tz * _fw.z) / dist;
+          if (dist < 230 && dot > 0.8 && dot > bd) { bd = dot; best = d; }
+        }
+      }
+    }
+    return best;
   }
   function farSpot(n) {
     for (let t = 0; t < 24; t++) {
@@ -744,6 +894,7 @@ import { createWorld, STAIR } from "./three_world.js";
     markFetched(0, 0, VIEW_RADIUS);
     posY = 0; velY = 0; airborne = false; landDip = 0;
     resetGravity();
+    hospDoorOpen.clear();
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
     levelPowered = true; hidePeek();
     world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
@@ -1105,6 +1256,8 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "steel_door") { if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); } return; }
     if (it.kind === "elevator") { callElevator(it); return; }
     if (it.kind === "slide") { startSlide(cellMap.get(key)?.slide); return; }
+    if (it.kind === "hdoor") { hospDoorOpen.add(it.i); world.openHDoor(it.i); playDoor(true); return; }
+    if (it.kind === "elev_wing") { world.pressElevator(); flashPrompt("……ランプは点いたが、何も来ない"); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
     if (it.kind === "logbook") { openBook("logs"); return; }
     if (it.kind === "ownlog") { openBook("own"); return; }
@@ -1523,6 +1676,15 @@ import { createWorld, STAIR } from "./three_world.js";
       bobAmp += ((moved ? 1 : 0) - bobAmp) * Math.min(1, dt * 6);
       eyeDrop += (crawlDropTarget() - eyeDrop) * Math.min(1, dt * 7);
       if (!gravMode && !slideRide) { updateVertical(dt); updateStairs(); }
+      if (area === "hospital" && phase === "play") {
+        // 3F・3F だけのマスは従来の判定（1F・2F の床しか知らない）では扱えないので、回転重力の判定（上は +Y のまま）へ移す
+        if (!gravMode && (posY > FLOOR_H + 60 || cellAt()?.hv)) setGravityUp(0, 1, 0);
+        if (gravMode) checkHospZones(_mv.x, _mv.y, _mv.z);
+        else {
+          const len = Math.hypot(f, s) || 1, rad = (camYaw * Math.PI) / 180;
+          checkHospZones(moving ? (Math.sin(rad) * f + Math.cos(rad) * s) / len : 0, 0, moving ? (-Math.cos(rad) * f + Math.sin(rad) * s) / len : 0);
+        }
+      }
       applyCamera();
       if (area === "pool") {
         updatePoolAmbience(dt);
@@ -1567,6 +1729,8 @@ import { createWorld, STAIR } from "./three_world.js";
     slide: () => ({ ride: slideRide ? { id: slideRide.id, s: Math.round(slideRide.s), total: Math.round(slideRide.total), v: Math.round(slideRide.v) } : null, last: lastSlide }),
     startSlide: (key) => startSlide(cellMap.get(key)?.slide),
     ripples: () => ({ drips, entityRipples }),
+    // 病院：重力ゾーンの発火数・最後のゾーン・当たり判定の押し出し回数・開けた扉
+    hosp: () => ({ zoneFired, lastZone, gravHits, doorsOpen: [...hospDoorOpen], boxesNear: gravBoxes().length, classicOK: classicOK() }),
   };
 
   requestAnimationFrame(loop);

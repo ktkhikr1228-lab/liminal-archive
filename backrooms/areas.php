@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/pool_map.php';
+require_once __DIR__ . '/hospital_map.php';
 
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
@@ -10,13 +11,14 @@ require_once __DIR__ . '/pool_map.php';
  *             観測記録の棚、自分の記録本。階段だけの吹き抜け・スケール崩壊（極低天井 → 超高天井）の通路も混じる
  * - pool      プール＋地下貯水池：13〜15 部屋の有限マップ（pool_map.php）。プール側の A* 狭路・貯水池側のキャットウォーク、
  *             湾曲した移行水路（cisternFactor 0→1）、床の高さと水位、2 本のウォータースライダー、2F の連絡橋、排水縦穴
- * - hospital  歪な病院：長い細廊下・広い待合ホール・極端に狭い病室／診察室を非対称につなぐ（2 階も病棟）
+ * - hospital  歪な病院：固定の骨格の完全な左右対称（hospital_map.php）。双子の待合室・アトリウム、80 床のベッドホール、
+ *             2F の回廊 → 90° の壁歩きで 3F → 扉の上を歩く廊下 → 180° の天井
  * - parking   深夜の無人駐車場（屋外）：ナトリウム街灯・白線・車止め・カラーコーン・光る「満車 FULL」
  * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
  * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
  *
- * 図書館・病院は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）をエリアごとのパラメータで回す。
- * 部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。プール＋地下貯水池は pool_map.php の有限マップ。
+ * 図書館は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）をエリアのパラメータで回す。
+ * 部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。プール＋地下貯水池は pool_map.php、病院は hospital_map.php の有限マップ。
  * 区画の中には 2 階建ての棟（1 階の上に別の間取りの 2 階。壁で囲まれた階段室でつながる）も入る。
  * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
@@ -131,6 +133,9 @@ function area_walkable(int $seed, string $area, int $gx, int $gz): bool
     if ($area === 'pool') {
         return pool_map_cell($seed, $gx, $gz) !== null;
     }
+    if ($area === 'hospital') {
+        return hosp_map_cell($seed, $gx, $gz) !== null;
+    }
     if ($area === 'culdesac') {
         return (abs($gx) <= 1 && $gz >= -22 && $gz <= 3) || (abs($gx) <= 3 && $gz >= -26 && $gz <= -23);
     }
@@ -153,6 +158,9 @@ function area_edge_wall(int $seed, string $area, int $gx, int $gz, string $dir):
     }
     if ($area === 'pool') {
         return pool_wall($seed, $gx, $gz, $dir);
+    }
+    if ($area === 'hospital') {
+        return hosp_wall($seed, $gx, $gz, $dir);
     }
     [$L, $i, $lx, $lz] = ar_locate($seed, $area, $gx, $gz);
     $wall = reg_wall($L, $i, $lx, $lz, $gx, $gz, $dir,
@@ -190,6 +198,9 @@ function area_height(int $seed, string $area, int $gx, int $gz): int
     if ($area === 'pool') {
         return pool_height($seed, $gx, $gz);
     }
+    if ($area === 'hospital') {
+        return hosp_height($seed, $gx, $gz);
+    }
     return area_kind($seed, $area, $gx, $gz)[1];
 }
 
@@ -202,6 +213,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     $cab = area_is_cab($gx, $gz);
     if ($area === 'pool' && !$cab) {
         return pool_generate_cell($seed, $gx, $gz);
+    }
+    if ($area === 'hospital' && !$cab) {
+        return hosp_generate_cell($seed, $gx, $gz);
     }
     $wh = area_height($seed, $area, $gx, $gz);
     // 図書館の吹き抜け（中央の 1×2 マス）：周りの側廊へ段差の垂れ壁を下ろさない（手すり越しに上の層まで見通せる）
@@ -382,60 +396,7 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                 $lightOff = $h % 5 === 0;   // 図書館の高い天井は白い霧にしない（暗い木の天井と照明）
                 break;
 
-            case 'hospital':
-                $zone = $type === 'corr' ? 'corridor' : $type;
-                if ($lpillar !== null) {
-                    $props[] = 'pillar';
-                    $pillar = $lpillar;
-                } elseif ($type === 'waiting' || $type === 'hall') {
-                    if ($first && $anyWall) {
-                        $props[] = 'reception';
-                    } elseif (!$anyWall && $r < 26) {
-                        $props[] = 'bench_long';
-                    } elseif ($anyWall && $r < 12) {
-                        $props[] = 'board';
-                    } elseif ($anyWall && $corner && $r < 22) {
-                        $props[] = 'plant';
-                    } elseif ($anyWall && $r < 30) {
-                        $props[] = 'bench_long';
-                    } elseif ($anyWall && $r < 42) {
-                        $props[] = 'painting';
-                    } elseif (!$anyWall && $r < 36) {
-                        $props[] = 'open_book';
-                        $interact = $floorBook;
-                    }
-                } elseif ($type === 'exam') {
-                    if ($anyWall) {
-                        $props[] = $r < 28 ? 'bed_med' : ($r < 46 ? 'desk_monitor' : ($r < 60 ? 'cabinet' : ($r < 72 ? 'iv_stand' : ($r < 80 ? 'board' : null))));
-                    }
-                } elseif ($type === 'ward') {
-                    if ($anyWall) {
-                        $props[] = $r < 55 ? 'bed_med' : ($r < 75 ? 'iv_stand' : ($r < 82 ? 'cabinet' : null));
-                    } elseif ($r < 20) {
-                        $props[] = 'iv_stand';
-                    }
-                } else {
-                    // 長い細廊下
-                    if ($anyWall && $r < 18) {
-                        $props[] = 'painting';
-                    } elseif ($anyWall && $r < 24) {
-                        $props[] = 'board';
-                    } elseif ($anyWall && $r < 28) {
-                        $props[] = 'bench_long';
-                    } elseif ($r < 31 && !$nearSpawn) {
-                        $props[] = 'floor_hole';
-                    } elseif ($r < 34) {
-                        $props[] = 'door_free';
-                        $interact = ['kind' => 'door', 'label' => '[E] 扉を開ける'];
-                    } elseif ($r < 42) {
-                        $props[] = 'open_book';
-                        $interact = $floorBook;
-                    }
-                }
-                $props = array_values(array_filter($props));
-                $lightBad = $h % 7 === 0;
-                $lightOff = $h % 9 === 0;
-                break;
+            // hospital は hospital_map.php（hosp_generate_cell）が組み立てる
 
             case 'parking':
                 $lane = pos_mod($gz, 4) === 0;
