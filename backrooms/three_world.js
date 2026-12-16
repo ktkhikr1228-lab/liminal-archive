@@ -64,6 +64,9 @@ const PANEL_EMISSIVE = 3.2;
 // 屋外エリアは BIOMES の fogFar で 42m まで伸ばす（端のセルは斜め方向なら 34m より遠い）
 const FOG_NEAR = 14, FOG_FAR = 33, CAMERA_FAR = 48;
 const DARK_FOG = 0x020203;   // 導入ムービーでスイッチを押す前の Level 0 の霧・背景（ほぼ黒）
+const PANEL_OFF_COLOR = 0x3a3a38;   // 消えている天井パネル（lightOff・スイッチ前）のダークグレー
+// スイッチ前の Level 0 の薄暗さ：弱い環境光＋鉄扉の上の非常灯 1 灯。壁・角・スイッチの位置がうっすら分かる程度
+const PRE_HEMI = 0.06, PRE_ENV = 0.02, EMERGENCY_I = 2.2;
 const WAREHOUSE_LIGHT_DIST = 6.5; // 倉庫の実ライトの届く距離（m）。壁を貫通して扉の向こうを照らさないよう倉庫内に収める
 const VENDING_URL = "assets/models/test_vending.glb";
 const DESK_URL = "assets/models/desk.glb";     // 1.2 × 0.7 × 0.72m、正面（引き出し側）+Z
@@ -775,10 +778,11 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     if (b.pbr) { addHeightFog(wall); addHeightFog(floor); }
     const m = {
       floor, wall, ceil, header,
-      light: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
-      lightBad: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
-      lightDim: new THREE.MeshStandardMaterial({ color: 0x000000, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE * 0.32 }),
-      lightOff: new THREE.MeshStandardMaterial({ color: 0x8d8a82, roughness: 0.55, emissive: b.light, emissiveIntensity: 0.03 }), // 消えた管（乳白のカバー）
+      // 点灯パネルの地色もダークグレー（スイッチ前の消灯中に黒い穴ではなく暗い灰色のカバーに見える）
+      light: new THREE.MeshStandardMaterial({ color: PANEL_OFF_COLOR, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
+      lightBad: new THREE.MeshStandardMaterial({ color: PANEL_OFF_COLOR, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE }),
+      lightDim: new THREE.MeshStandardMaterial({ color: PANEL_OFF_COLOR, emissive: b.light, emissiveIntensity: PANEL_EMISSIVE * 0.32 }),
+      lightOff: new THREE.MeshStandardMaterial({ color: PANEL_OFF_COLOR, roughness: 0.6, emissive: b.light, emissiveIntensity: 0.03 }), // 消えた管（ダークグレーのカバー）
     };
     biomeMats.set(biome, m);
     return m;
@@ -1773,6 +1777,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       sub.position.set(f.x, 0, f.z);
       sub.rotation.y = f.ry;
       bakeInto(group, sub);
+      // [E] の反応位置：スイッチの 0.5m 手前（Level 0 側）
+      const sx = f.x + u * Math.cos(f.ry), sz = f.z - u * Math.sin(f.ry);
+      if (c.interact?.kind === "light_switch") interactAt = { x: sx + Math.sin(f.ry) * 0.5, z: sz + Math.cos(f.ry) * 0.5 };
     }
 
     // 床の案内ライン（くすんだ黄色のテープ。数セルごとに矢印）
@@ -2561,27 +2568,27 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
 
   let baseHemi = HEMI_LOBBY;
   // 電源（導入ムービー）に応じた霧色・背景・環境光。戻り値は発光パネルの点灯度
-  // ・スイッチ前（powerOnAt === Infinity）に Level 0 側へ入ったら完全な暗闇（isBlackout）：
-  //   霧・背景 0x020203、hemi / environment 0.005。実ライト（倉庫の分も含む）と発光パネルは render で 0 にする
+  // ・スイッチ前（powerOnAt === Infinity）に Level 0 側へ入ったら消灯（isBlackout）：霧・背景 0x020203、
+  //   hemi PRE_HEMI・environment PRE_ENV・鉄扉の上の非常灯で薄暗く見せる。実ライト（倉庫の分も含む）と発光パネルは render で 0 にする
   // ・スイッチ前の地下倉庫：倉庫の hemi は全体に効くので、扉の向こうの Level 0 が浮かないよう弱める
   // ・スイッチ後：panelPower に合わせて霧色・hemi・蛍光灯が一斉に立ち上がる
   const darkFog = new THREE.Color(DARK_FOG);
-  // forceDark：導入ムービーで鉄扉をくぐった瞬間からスイッチを押すまで（app.js が立てる）。カメラがどのセルにいても暗闇
-  let forceDark = false;
-  const isBlackout = () => forceDark || (powerOnAt === Infinity && currentBiome !== "warehouse");
-  function setForceDark(on) {
-    forceDark = !!on;
-    applyEnv(performance.now());
-  }
+  // スイッチ前の Level 0：蛍光灯（実ライト・発光パネル）は render で 0。完全な暗闇にはせず、弱い環境光と非常灯で薄暗く見せる
+  const isBlackout = () => powerOnAt === Infinity && currentBiome !== "warehouse";
+  // 鉄扉（セル (0,0) の北の辺）の Level 0 側、扉の上の非常灯。スイッチ前の Level 0 にいる間だけ点く
+  const emergency = new THREE.PointLight(0xc8d6c4, 0, 9, 2);
+  emergency.position.set(CS / 2, 2.85, -0.3);
+  scene.add(emergency);
   function applyEnv(now) {
     if (isBlackout()) {
-      // 完全な暗闇：環境光・環境マップ 0、霧と背景は DARK_FOG。実ライトと発光パネルは render で 0
-      hemi.intensity = 0;
-      scene.environmentIntensity = 0;
+      hemi.intensity = PRE_HEMI;
+      scene.environmentIntensity = PRE_ENV;
       scene.fog.color.copy(darkFog);
       scene.background.copy(darkFog);
+      emergency.intensity = currentBiome === "lobby" ? EMERGENCY_I : 0;
       return 0;
     }
+    emergency.intensity = 0;
     const pp = panelPower(now);
     const k = currentBiome === "warehouse" ? 1 : pp;
     let hemiK, envI;
@@ -2809,7 +2816,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   return {
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
-    setPower, setForceDark, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
+    setPower, setLightSwitch, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
     setElevatorFloor, setPlateText, resetWorld,
     pressElevator() { elevPressedAt = performance.now(); },
     qualityState: () => ({ quality, autoStage, dpr: renderer.getPixelRatio(), bloom: bloomPass.enabled, fps: +fpsAvg.toFixed(1) }),

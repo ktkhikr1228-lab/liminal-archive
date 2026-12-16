@@ -10,6 +10,18 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-16 未マージブランチの統合・イントロを最新仕様に（クリック開始・スイッチ前は薄暗い・融合体が覗く・[E] で点灯）
+- `chore/repo-cleanup`（README 追加・古い DESIGN.md / threejs-migration.md 削除）と `feat/intro-store-stairs`（1F バックヤード → 階段 → 地下倉庫のイントロ）を `main` にマージ。`CLAUDE.md` の衝突は `main` 側を採用
+- **クリック開始のみ**（`app.js` の keydown）：スタート画面ではどのキー（Enter・Space を含む）でも始まらない。`#opening-stage` のクリックだけでムービー開始・ポインタロック
+- **スイッチ前は薄暗い**（`three_world.js`）：`setForceDark`（完全な暗闇）を廃止。消灯中の Level 0 は蛍光灯（実ライト・発光パネル）0 のまま、hemi `PRE_HEMI` 0.06・`environmentIntensity` `PRE_ENV` 0.02・
+  鉄扉の上の非常灯（PointLight `emergency`、2.2・9m）で壁・角・スイッチがうっすら見える。天井パネルの地色（`light` / `lightBad` / `lightDim` / `lightOff`）はダークグレー `PANEL_OFF_COLOR` 0x3a3a38
+- **スイッチはプレイヤーが [E] で押す**：ムービー（13.2 秒）は鉄扉 → 閉まって壁 → 東の出入口へ目をやる → スイッチの前で操作が渡る（照明は消えたまま）。
+  `sealPatch` がセル (0,-1) に `interact: light_switch`（反応位置はスイッチの 0.5m 手前）を付け、押すと `pressLightSwitch`：`setPower(true)` で蛍光灯が近い順に点き、蛍光灯の唸りが始まり、敵の出現タイマー（`playStartedAt`）が動き出す。
+  別エリアに着いた時点でも `levelPowered = true`。`__liminal.skipMovie()` はスイッチまで押した状態にする
+- **融合体が覗く**（`updatePeek`）：スイッチ前（扉が閉まった後〜押すまで）、部屋の東の出入口（x 1360, z -680〜-340）のすぐ外で、北の壁の陰から 5.2 秒周期で顔を出しては引っ込む。
+  既存の `world.setEntity` で見た目だけ出し、`entity.active` は立てないので追跡・捕獲は起きない。7m 以内に近づくと引っ込んだまま。点灯（または別エリアへの移動）で非表示
+- 実測（ヘッドレス Chrome・画面平均輝度）：スタート画面 16.7〜17.0、鉄扉通過後〜スイッチ前 6.6〜8.4（壁・角・スイッチが見える）、[E] で点灯後 78.7。Enter・Space ではムービーが始まらないこと、コンソールエラー 0 を確認
+
 ### 2026-12-15 オープン構造の廃止・2 階を普通のフロアに・プレイごとのランダムシード
 - **オープン化を廃止**（`layout.php`）：部屋の結合（`merge`）・途中切れの仕切り壁（`stub`）・境目の開け放し（`openRun`）・Level 0 の広間の L 字仕切りを削除。
   部屋の境目はすべて壁で、部屋の組ごとに 1〜2 か所（隣り合わない）だけ 1 マス幅の出入口を開ける（`reg_walls` / `reg_deco`：Level 0 はドア枠 58%・半分埋まったドア・低い壁穴・素の通路、病院はドア枠、図書館はドア枠か素の通路、プールはアーチ）。

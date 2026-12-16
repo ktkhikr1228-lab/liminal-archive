@@ -57,7 +57,8 @@ import { createWorld, STAIR } from "./three_world.js";
   let dogMode = false, dragging = false;
   const keys = new Set();
   let sealState = 0;          // 0：倉庫側 / 1：扉が閉まった / 2：壁になった
-  let playStartedAt = 0;      // 敵の出現タイマーの起点（操作を渡した時刻・エリアに着いた時刻）
+  let playStartedAt = 0;      // 敵の出現タイマーの起点（Level 0 の照明が点いた時刻・エリアに着いた時刻）
+  let levelPowered = false;   // Level 0 の照明のスイッチが入ったか（別エリアに着いた時点でも true）
 
   // ---- エンティティ（融合体）：見えたら追う（歩き 500 より少し速く、走り 780 より遅い） ----
   const entity = { active: false, x: 0, z: 0, chasing: false, lastSeen: null, lostAt: 0 };
@@ -112,7 +113,11 @@ import { createWorld, STAIR } from "./three_world.js";
   // 導入ムービーの照明スイッチ（Level 0 側、鉄扉の横）と、閉まった鉄扉を壁にする差し替え
   function sealPatch(c) {
     if (!c || c.area !== "lobby") return c;
-    if (c.gx === 0 && c.gz === -1) c.lightSwitch = "S";
+    if (c.gx === 0 && c.gz === -1) {
+      c.lightSwitch = "S";
+      // スイッチ前は [E] で押せる（押すと Level 0 の蛍光灯が一斉に点く）
+      c.interact = levelPowered ? null : { kind: "light_switch", label: "[E] 照明のスイッチを入れる" };
+    }
     if (sealState < 2) return c;
     if (c.gx === 0 && c.gz === 0) {
       c.walls.N = true;
@@ -374,7 +379,8 @@ import { createWorld, STAIR } from "./three_world.js";
     if (cell) {
       document.body.dataset.biome = cell.biome;
       world.setBiome(cell);
-      if (phase !== "intro") setHum(cell.silent ? 0 : HUM[cell.biome] ?? HUM[area] ?? 0.5);
+      // スイッチ前の Level 0 は蛍光灯の唸りもない
+      if (phase !== "intro") setHum(cell.silent || (area === "lobby" && !levelPowered) ? 0 : HUM[cell.biome] ?? HUM[area] ?? 0.5);
     }
     // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
     if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
@@ -477,6 +483,7 @@ import { createWorld, STAIR } from "./three_world.js";
     markFetched(0, 0, VIEW_RADIUS);
     posY = 0; velY = 0; airborne = false; landDip = 0;
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
+    levelPowered = true; hidePeek();
     world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
     updateVisibleChunks(0, 0);
     world.setBiome(cellMap.get("0,0"));
@@ -547,6 +554,7 @@ import { createWorld, STAIR } from "./three_world.js";
       registerCells(ride.cells);
       markFetched(0, 0, VIEW_RADIUS);
       world.setPower(true, 0);
+      levelPowered = true; hidePeek();
       camX = 0 * CS + ox; camZ = -1 * CS + oz;        // 新しいエリアのかご (0,-1) の同じ位置へ
       updateVisibleChunks(0, -1);
       world.setBiome(cellMap.get("0,0"));
@@ -639,8 +647,9 @@ import { createWorld, STAIR } from "./three_world.js";
 
   // ---- 導入ムービー ----
   // スタート画面：閉店後のスーパー 1F バックヤード（地下倉庫の真上、床 3.6m）の、地下へ下りる階段の上。
-  // 経路（px）：階段を下りて地下倉庫へ → 奥の鉄扉の前 → くぐる（この瞬間から完全な暗闇）→ 背後で閉まって壁になる →
-  // 暗闇で振り返ってスイッチへ → 押す（この瞬間に Level 0 の蛍光灯が近い順に一斉に点く）→ 向き直って操作が渡る
+  // 経路（px）：階段を下りて地下倉庫へ → 奥の鉄扉の前 → くぐる（Level 0 は蛍光灯が消えた薄暗がり）→ 背後で閉まって壁になる →
+  // 振り返って壁のスイッチの前で操作が渡る → プレイヤーが [E] で押した瞬間に蛍光灯が近い順に一斉に点く。
+  // スイッチ前は、部屋の東の出入口（セル (3,-2) の東の辺）の陰から融合体がうっすら覗いては引っ込む（無害・捕獲判定なし）。点灯した時にはもういない
   const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
   const lerp = (a, b, k) => a + (b - a) * k;
   // 1F の踊り場（セル (0,4)）。待機中はバックヤード（西の壁の棚・段ボール）の方を向き、始まると振り返って北へ下りる
@@ -651,13 +660,13 @@ import { createWorld, STAIR } from "./three_world.js";
     [1400, 5600, { x: 170, z: 1500, yaw: 0, pitch: -12 }, { x: 170, z: 560, yaw: 0, pitch: -3 }, true],
     [5600, 7600, { x: 170, z: 560, yaw: 0, pitch: -3 }, { x: 170, z: 78, yaw: 0, pitch: 1 }, true],
     [7600, 8600, { x: 170, z: 78, yaw: 0, pitch: 1 }, { x: 170, z: 72, yaw: 0, pitch: 0 }, false],
-    [8600, 9800, { x: 170, z: 72, yaw: 0, pitch: 0 }, { x: 175, z: -150, yaw: 4, pitch: 0 }, true],
-    [9800, 11200, { x: 175, z: -150, yaw: 4, pitch: 0 }, { x: 222, z: -92, yaw: 158, pitch: -12 }, true],
-    [11200, 11800, { x: 222, z: -92, yaw: 158, pitch: -12 }, { x: 228, z: -80, yaw: 160, pitch: -17 }, false],
-    [11800, 13000, { x: 228, z: -80, yaw: 160, pitch: -17 }, { x: 200, z: -120, yaw: 2, pitch: 0 }, true],
+    [8600, 10400, { x: 170, z: 72, yaw: 0, pitch: 0 }, { x: 175, z: -170, yaw: 3, pitch: 1 }, true],
+    [10400, 11800, { x: 175, z: -170, yaw: 3, pitch: 1 }, { x: 175, z: -170, yaw: 72, pitch: 0 }, false],   // 東の出入口の方へ目をやる
+    [11800, 12600, { x: 175, z: -170, yaw: 72, pitch: 0 }, { x: 222, z: -92, yaw: 158, pitch: -12 }, true],
+    [12600, 13200, { x: 222, z: -92, yaw: 158, pitch: -12 }, { x: 228, z: -80, yaw: 160, pitch: -14 }, false],
   ];
-  const MOVIE_END = 13000;
-  const T_OPEN = 7600, T_CLOSE = 9800, T_SEAL = 10300, T_PRESS = 11600;
+  const MOVIE_END = 13200;
+  const T_OPEN = 7600, T_CLOSE = 9800, T_SEAL = 10300;
   let movie = null;           // { t0, flags }
   const introStage = document.getElementById("opening-stage");
   // ムービー中の目の高さ：踊り場（2 階の床）→ 段 → 地下倉庫の床
@@ -686,6 +695,40 @@ import { createWorld, STAIR } from "./three_world.js";
     startAudio();
     lockPointer();
   }
+  // ---- スイッチ前に覗く融合体（見た目だけ。entity.active は立てないので追跡・捕獲は起きない） ----
+  // 部屋の東の出入口（x = 1360, z -680〜-340）のすぐ外。北の壁の陰（z -900）から、出入口の中（z -560）まで顔を出しては引っ込む
+  const PEEK = { x: 1450, hideZ: -900, showZ: -560, period: 5200 };
+  let peekShown = false;
+  function updatePeek(now) {
+    if (levelPowered || area !== "lobby" || sealState < 1) { hidePeek(); return; }
+    const ph = (now % PEEK.period) / PEEK.period;
+    // 0〜0.25 出てくる / 〜0.55 じっとして少し揺れる / 〜0.75 引っ込む / 残りは隠れている
+    let k = ph < 0.25 ? ease(ph / 0.25) : ph < 0.55 ? 1 : ph < 0.75 ? 1 - ease((ph - 0.55) / 0.2) : 0;
+    // 近づかれたら引っ込んだまま
+    if (Math.hypot(camX - PEEK.x, camZ - PEEK.showZ) < 700) k = 0;
+    const sway = Math.sin(now / 420) * 10 * k;
+    world.setEntity(true, PEEK.x + sway, lerp(PEEK.hideZ, PEEK.showZ, k));
+    peekShown = true;
+  }
+  function hidePeek() {
+    if (!peekShown) return;
+    peekShown = false;
+    if (!entity.active) world.setEntity(false, 0, 0);
+  }
+  // 壁のスイッチを [E] で押した瞬間：Level 0 の照明・霧・蛍光灯を立ち上げ、覗いていた融合体は消す
+  function pressLightSwitch(now) {
+    if (levelPowered) return;
+    levelPowered = true;
+    hidePeek();
+    world.setLightSwitch(true);
+    const c = cellMap.get("0,-1");
+    if (c) c.interact = null;
+    remount("0,-1");
+    playClick();
+    world.setPower(true, now);
+    playRelay();
+    playStartedAt = now;   // 敵の出現タイマーは照明が点いてから
+  }
   function updateMovie(now) {
     if (!movie) { introIdle(now); return; }
     const t = movie.freeze ?? now - movie.t0, F = movie.flags;
@@ -695,8 +738,6 @@ import { createWorld, STAIR } from "./three_world.js";
     const bob = walk && settings.bob ? Math.sin((t / 1000) * 9) * 3 : 0;
     camX = lerp(p0.x, p1.x, k); camZ = lerp(p0.z, p1.z, k);
     camYaw = lerp(p0.yaw, p1.yaw, k); camPitch = lerp(p0.pitch, p1.pitch, k);
-    // 鉄扉をくぐった瞬間（倉庫の北の辺 z = 0 を越えた）から、スイッチを押すまでは完全な暗闇
-    if (!F.dark && !F.press && camZ < 0) { F.dark = true; world.setForceDark(true); }
     movieCamera(bob);
     world.setExposure(Math.min(1, 0.8 + t / 2000 * 0.1));
     if (walk && Math.floor(t / 520) !== F.lastStep) { F.lastStep = Math.floor(t / 520); playStep(0.35); }
@@ -704,19 +745,12 @@ import { createWorld, STAIR } from "./three_world.js";
     if (t > T_OPEN && !F.open) { F.open = true; world.toggleDoor("0,0"); playDoor(true, true); }
     if (t > T_CLOSE && !F.close) { F.close = true; world.toggleDoor("0,0"); playThud(); sealState = 1; }
     if (t > T_SEAL && !F.seal) { F.seal = true; sealNow(); }
-    if (t > T_PRESS && !F.press) {
-      // スイッチを押した瞬間に Level 0 の照明・霧・蛍光灯を立ち上げる
-      F.press = true;
-      world.setLightSwitch(true);
-      remount("0,-1");
-      playClick();
-      world.setForceDark(false);
-      world.setPower(true, now);
-      playRelay();
-    }
+    updatePeek(now);
+    // スイッチの前で操作が渡る（照明はまだ消えたまま。押すのはプレイヤー）
     if (t >= MOVIE_END && !F.on) {
       F.on = true;
       handControl(now);
+      if (movie?.autoPress || F.autoPress) pressLightSwitch(now);
     }
     if (caption && t > 3600) caption.classList.add("gone");
   }
@@ -734,14 +768,14 @@ import { createWorld, STAIR } from "./three_world.js";
   function handControl(now) {
     phase = "play";
     movie = null;
-    playStartedAt = now;
+    playStartedAt = levelPowered ? now : 0;   // 照明が点くまで敵は出ない
     introStage?.classList.add("hidden");
     document.body.classList.remove("in-opening");
     world.setExposure(1);
     applyCamera();
     sendLog("observing");
   }
-  // 画面のどこかをクリック（またはキー）で導入ムービーが始まる（音と視点のロックにユーザー操作が要るため）
+  // 画面のクリックでだけ導入ムービーが始まる（Enter・Space などのキーでは始まらない。音と視点のロックにユーザー操作が要るため）
   introStage?.addEventListener("click", startMovie);
 
   // ---- インタラクト ----
@@ -765,6 +799,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (phase === "ride") return;
     if (it.kind === "vending" && vendingLeft(key) <= 0) return;
     if (it.kind === "door" || it.kind === "door_fake") { playDoor(world.toggleDoor(key)); return; }
+    if (it.kind === "light_switch") { pressLightSwitch(performance.now()); return; }
     if (it.kind === "steel_door") { if (!world.isDoorOpen(key)) { world.toggleDoor(key); playDoor(true, true); } return; }
     if (it.kind === "elevator") { callElevator(it); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
@@ -1085,7 +1120,7 @@ import { createWorld, STAIR } from "./three_world.js";
   });
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
-    if (phase === "intro") { if (!movie && k !== "escape") startMovie(); return; }
+    if (phase === "intro") return;   // スタート画面はクリックでだけ始まる
     if (bookOpen) { if (k === "escape" || k === "e") closeBook(); return; }
     if (k === "escape") {
       if (modalOpen) { closeAllModals(); return; }
@@ -1115,6 +1150,7 @@ import { createWorld, STAIR } from "./three_world.js";
     const canMove = (phase === "play" || phase === "ride") && !modalOpen && !bookOpen && !paused;
 
     if (phase === "intro") updateMovie(now);
+    else if (!levelPowered) updatePeek(now);
     if (canMove) {
       obs.t += dt;
       let f = 0, s = 0;
@@ -1187,7 +1223,8 @@ import { createWorld, STAIR } from "./three_world.js";
       basement, indicatorNum, ride: !!ride, interact: activeInteract?.kind || null, interactKey: activeInteractKey,
       prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
     interact: () => triggerInteract(), setPaused: (p) => setPaused(p), startMovie, canStand, lineOfSight,
-    skipMovie() { if (phase === "intro") { if (!movie) startMovie(); movie.t0 = performance.now() - MOVIE_END + 50; } },
+    // ムービーを飛ばして照明のスイッチも押した状態にする（デバッグ・スモークテスト用）
+    skipMovie() { if (phase === "intro") { if (!movie) startMovie(); movie.t0 = performance.now() - MOVIE_END + 50; movie.flags.autoPress = true; } },
     // ムービーを ms の時点で止める（null で再開）。輝度の実測用
     freezeMovie(ms) { if (phase !== "intro") return; if (!movie) startMovie(); if (ms == null) { movie.t0 = performance.now() - movie.freeze; delete movie.freeze; } else movie.freeze = ms; },
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
