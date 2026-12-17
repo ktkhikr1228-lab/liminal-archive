@@ -22,6 +22,7 @@ const POOL_DEEP = -125;
 const POOL_DRAIN = -900;
 const POOL_CLIMB = 100;            // 上れる段差（app.js の POOL_CLIMB と揃える）
 const POOL_ROOM_H = 420;
+const POOL_BIG_H = 620;            // 大きなプールの部屋の天井
 const POOL_CORR_H = 300;
 const POOL_CHANNEL_H = 380;
 const POOL_HALL_TOP = 2000;        // 吹き抜けホールの天窓
@@ -127,7 +128,28 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
     if ($land === null) {
         return null;
     }
-    $total = 13 + $rnd(3);
+    // 大きなプールの部屋（5〜6 × 4〜5 マス、天井 6.2m）：1〜2 部屋。中央は深水、縁は浅瀬。1 つ目に「底の見えない穴」へのスライダー
+    $nBig = 1 + $rnd(2);
+    for ($b = 0; $b < $nBig; $b++) {
+        for ($t = 0; $t < 160; $t++) {
+            $w = 5 + $rnd(2);
+            $d = 4 + $rnd(2);
+            if ($rnd(2)) {
+                [$w, $d] = [$d, $w];
+            }
+            $x = $POOL_BOX[0] + $rnd($POOL_BOX[2] - $POOL_BOX[0] - $w + 2);
+            $z = $POOL_BOX[1] + $rnd($POOL_BOX[3] - $POOL_BOX[1] - $d + 2);
+            if ($fits($x, $z, $w, $d, $POOL_BOX)) {
+                $add(['type' => 'pool_big', 'reg' => 'pool', 'x' => $x, 'z' => $z, 'w' => $w, 'd' => $d]);
+                break;
+            }
+        }
+    }
+    $bigRooms = array_values(array_filter($rooms, fn($r) => $r['type'] === 'pool_big'));
+    if (!$bigRooms) {
+        return null;
+    }
+    $total = 13 + $rnd(3) + count($bigRooms);
     $nCist = 5 + $rnd(2);
     $nPool = $total - $nCist;
     $place = function (string $reg, int $want) use (&$rooms, $rnd, $fits, $add, $POOL_BOX, $CIST_BOX): bool {
@@ -459,7 +481,7 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
         return false;
     };
     foreach ($rooms as $r) {
-        if (!in_array($r['type'], ['pool_deep', 'pool_shallow', 'cistern'], true)) {
+        if (!in_array($r['type'], ['pool_deep', 'pool_shallow', 'cistern', 'pool_big'], true)) {
             continue;
         }
         for ($zz = $r['z']; $zz < $r['z'] + $r['d']; $zz++) {
@@ -469,7 +491,7 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
                     continue;
                 }
                 $inner = $xx > $r['x'] && $xx < $r['x'] + $r['w'] - 1 && $zz > $r['z'] && $zz < $r['z'] + $r['d'] - 1;
-                $p = match ($r['type']) { 'pool_deep' => 85, 'cistern' => $inner ? 70 : 35, default => $inner ? 30 : 0 };
+                $p = match ($r['type']) { 'pool_deep' => 85, 'cistern' => $inner ? 70 : 35, 'pool_big' => $inner ? 100 : 0, default => $inner ? 30 : 0 };
                 if ($rnd(100) < $p) {
                     $fy[$key] = POOL_DEEP;
                 }
@@ -512,6 +534,54 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
         return null;
     }
     $fy[$drain[0] . ',' . $drain[1]] = POOL_DRAIN;
+
+    // 底の見えない穴（1 つ目の大きな部屋の、内側の深水のいちばん中央のマス）と、縁のスライダーの塔（出入口から離れた浅瀬の縁のマス）
+    $BR = $bigRooms[0];
+    $holeCell = null;
+    $bestD = 1e9;
+    for ($zz = $BR['z'] + 1; $zz < $BR['z'] + $BR['d'] - 1; $zz++) {
+        for ($xx = $BR['x'] + 1; $xx < $BR['x'] + $BR['w'] - 1; $xx++) {
+            if (($fy["$xx,$zz"] ?? 0) !== POOL_DEEP) {
+                continue;
+            }
+            $d = hypot($xx + 0.5 - ($BR['x'] + $BR['w'] / 2), $zz + 0.5 - ($BR['z'] + $BR['d'] / 2));
+            if ($d < $bestD) {
+                $bestD = $d;
+                $holeCell = [$xx, $zz];
+            }
+        }
+    }
+    $towerCell = null;
+    $bestD = -1;
+    for ($zz = $BR['z']; $zz < $BR['z'] + $BR['d']; $zz++) {
+        for ($xx = $BR['x']; $xx < $BR['x'] + $BR['w']; $xx++) {
+            $edge = $xx === $BR['x'] || $xx === $BR['x'] + $BR['w'] - 1 || $zz === $BR['z'] || $zz === $BR['z'] + $BR['d'] - 1;
+            if (!$edge || isset($doors["$xx,$zz"]) || $nearDoor($xx, $zz) || ($fy["$xx,$zz"] ?? 0) !== POOL_SHALLOW || $holeCell === null) {
+                continue;
+            }
+            $dd = 1e9;
+            foreach ($doors as $dk => $_) {
+                [$ax, $az] = array_map('intval', explode(',', $dk));
+                $dd = min($dd, abs($ax - $xx) + abs($az - $zz));
+            }
+            $score = $dd * 10 - hypot($xx - $holeCell[0], $zz - $holeCell[1]);
+            if ($score > $bestD) {
+                $bestD = $score;
+                $towerCell = [$xx, $zz];
+            }
+        }
+    }
+    if ($holeCell === null || $towerCell === null) {
+        return null;
+    }
+    // 開始の部屋の自販機（出入口でない南の角か東西の列）
+    $vendCell = null;
+    foreach (['1,2', '-1,2', '1,1', '-1,1'] as $vk) {
+        if (!isset($doors[$vk])) {
+            $vendCell = $vk;
+            break;
+        }
+    }
 
     // ---- 4 連結の到達性 ----
     $step = function (string $a, string $dir) use ($C, $D, $fy): ?string {
@@ -604,10 +674,30 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
         $f = $i / $nE;
         $drop[] = [round($tx, 3), round(1.1 - 0.85 * $f * $f, 3), round($zWall - ($zWall - $zEnd) * $f, 3)];
     }
+    // 3) 底の見えない穴へのスライダー：縁の塔（滑り出し 1.75m）から穴のまわりを 0.85 周、下りながら回り込み、
+    //    水面を割って穴の中心へまっすぐ落ちる（終点で暗転して別エリアへ）
+    $hX = ($holeCell[0] + 0.5) * $S;
+    $hZ = ($holeCell[1] + 0.5) * $S;
+    $tX = ($towerCell[0] + 0.5) * $S;
+    $tZ = ($towerCell[1] + 0.5) * $S;
+    $a0 = atan2($tZ - $hZ, $tX - $hX);
+    $r0 = max(1.6, hypot($tX - $hX, $tZ - $hZ) - 0.2);
+    $void = [];
+    $nV = 40;
+    for ($i = 0; $i <= $nV; $i++) {
+        $f = $i / $nV;
+        $ang = $a0 + 1.7 * M_PI * $f;
+        $rad = $r0 + (0.55 - $r0) * $f;
+        $void[] = [round($hX + cos($ang) * $rad, 3), round(1.75 - 1.45 * $f, 3), round($hZ + sin($ang) * $rad, 3)];
+    }
+    foreach ([-0.4, -1.3, -2.6, -4.2] as $k => $yy) {
+        $void[] = [round($hX + cos($a0 + 1.7 * M_PI) * 0.4 * (1 - ($k + 1) / 4), 3), $yy, round($hZ + sin($a0 + 1.7 * M_PI) * 0.4 * (1 - ($k + 1) / 4), 3)];
+    }
 
     return [
         'rooms' => $rooms, 'cells' => $C, 'fy' => $fy, 'doors' => $doors, 'hall' => $hall, 'land' => $land,
         'landCell' => $landCell, 'drain' => $drain, 'channel' => $channel, 'curve' => $curve, 'drop' => $drop,
+        'void' => $void, 'holeCell' => $holeCell, 'towerCell' => $towerCell, 'vendCell' => $vendCell,
         'reachAll' => count($fw) === count($C), 'try' => $try,
     ];
 }
@@ -640,6 +730,9 @@ function pool_height(int $seed, int $gx, int $gz): int
             $r = $M['rooms'][$c['room']];
             if ($r['type'] === 'hall') {
                 return $c['z'] === $r['z'] ? POOL_BRIDGE_CEIL : POOL_HALL_TOP;
+            }
+            if ($r['type'] === 'pool_big') {
+                return POOL_BIG_H;
             }
             return $r['reg'] === 'cist' ? POOL_CIST_TOP : POOL_ROOM_H;
         })(),
@@ -696,6 +789,17 @@ function pool_generate_cell(int $seed, int $gx, int $gz): ?array
 
     if ($gx === 0 && $gz === 1) {
         $props[] = 'floor_plate';
+    } elseif ($key === $M['vendCell']) {
+        // 開始の部屋の自販機（Level 0 と同じ。缶で走れる量が戻る）
+        $props[] = 'vending';
+        $interact = ['kind' => 'vending', 'label' => '[E] 自販機のボタンを押す'];
+    } elseif ($key === $M['towerCell'][0] . ',' . $M['towerCell'][1]) {
+        // 底の見えない穴へのスライダーの塔（[E] で滑り出す。終点は穴の中 → 別エリア）
+        $props[] = 'slide_tower';
+        $extra['slide'] = ['id' => 'void', 'path' => $M['void'], 'at' => $M['void'][0], 'ground' => true];
+        $extra['slideMesh'] = [['id' => 'void', 'path' => array_slice($M['void'], 0, count($M['void']) - 3), 'dark' => false]];
+    } elseif ($key === $M['holeCell'][0] . ',' . $M['holeCell'][1]) {
+        $extra['voidHole'] = [round(($gx + 0.5) * WORLD_CELL_SIZE), round(($gz + 0.5) * WORLD_CELL_SIZE)];
     } elseif ($type === 'hall') {
         [$hc, $hr] = [$gx - $room['x'], $gz - $room['z']];
         $lightOff = $hr !== 0;   // 吹き抜けの照明は skylight を描くマスが置く。橋の下（天井 3.4m）は普通の天井灯

@@ -98,6 +98,17 @@ body[data-mode="dog"] .danger-pulse { box-shadow: inset 0 0 110px 28px rgba(244,
   text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 10px rgba(0,0,0,.7); pointer-events: none;
 }
 body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
+/* 操作ガイド：左下の隅に小さく薄く（プレイ中・エレベーターの中だけ。app.js が hidden を外す） */
+.key-guide {
+  position: fixed; left: 16px; bottom: 14px; z-index: 9; pointer-events: none;
+  display: flex; gap: 14px; align-items: center;
+  font-size: 0.68rem; letter-spacing: 0.08em; color: rgba(255,255,255,.42);
+  text-shadow: 0 1px 2px rgba(0,0,0,.9);
+}
+.key-guide kbd {
+  font: inherit; font-size: 0.62rem; letter-spacing: 0.04em; margin-right: 5px; padding: 1px 5px;
+  border: 1px solid rgba(255,255,255,.28); border-radius: 3px; color: rgba(255,255,255,.55);
+}
 
 /* ====== 一時停止メニュー ====== */
 .pause-menu {
@@ -170,55 +181,8 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
   font: inherit; font-size: 0.72rem; color: #7a6a52; letter-spacing: 0.08em;
 }
 
-/* ====== 終わりの演出：開いた本の上へ落ち、本が閉じる（CSS 3D） ====== */
-.book-fall {
-  position: fixed; inset: 0; z-index: 44; overflow: hidden; pointer-events: none;
-  background: #020202; opacity: 0; transition: opacity .4s ease;
-}
-.book-fall.bf-on { opacity: 1; }
-.bf-stage {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  perspective: 1300px; perspective-origin: 62% 18%;   /* 少し右上から見下ろす（閉じていくページが真横の線にならない） */
-}
-.bf-book {
-  position: relative; width: min(1180px, 112vw); height: min(820px, 122vh);
-  transform-style: preserve-3d; transform-origin: 50% 60%; transform: translateY(6%) rotateX(20deg);
-}
-/* 落下：下から迫る本へ吸い込まれる（加速して着地） */
-.book-fall[data-kind="archived"].bf-on .bf-book { animation: bfFall .95s cubic-bezier(.55, 0, .9, .45) both; }
-.book-fall[data-kind="manual"].bf-on .bf-book { animation: bfAppear .5s ease-out both; }
-.book-fall.bf-landed[data-kind="archived"] .bf-stage { animation: bfLand .35s ease-out; }
-@keyframes bfFall {
-  from { transform: translateY(60%) rotateX(58deg) scale(.16); }
-  to   { transform: translateY(6%) rotateX(20deg); }
-}
-@keyframes bfAppear { from { opacity: 0; transform: translateY(6%) rotateX(20deg) scale(.96); } to { opacity: 1; transform: translateY(6%) rotateX(20deg); } }
-@keyframes bfLand { 0% { transform: translateY(0); } 30% { transform: translateY(9px); } 100% { transform: translateY(0); } }
-.bf-page {
-  position: absolute; top: 0; width: 50%; height: 100%;
-  transform-style: preserve-3d; transition: transform 1.4s cubic-bezier(.45, .05, .3, 1);
-}
-.bf-left { left: 0; transform-origin: 100% 50%; }
-.bf-right { right: 0; transform-origin: 0 50%; }
-.bf-face { position: absolute; inset: 0; backface-visibility: hidden; transition: filter 1.4s ease; }
-.book-fall[data-kind="archived"].bf-on .bf-face { animation: bfDim .95s ease-in both; }
-@keyframes bfDim { from { filter: brightness(.25); } to { filter: brightness(1); } }
-.bf-front {
-  background: linear-gradient(90deg, #e9e0c8, #f1e9d4 12%, #efe6cf 88%, #ddd2b6);
-  color: var(--paper-ink); box-sizing: border-box; padding: 10% 9% 0;
-  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
-}
-.bf-left .bf-front { background: linear-gradient(90deg, #ddd2b6, #efe6cf 10%, #f1e9d4 86%, #cfc3a5); box-shadow: inset -26px 0 40px -20px rgba(60,45,25,.45); }
-.bf-right .bf-front { background: linear-gradient(90deg, #cfc3a5, #f1e9d4 14%, #efe6cf 90%, #ddd2b6); box-shadow: inset 26px 0 40px -20px rgba(60,45,25,.45); }
-.bf-front pre { margin: 0; font: inherit; font-size: clamp(.8rem, 1.6vw, 1.15rem); line-height: 2.1; white-space: pre-wrap; opacity: .82; }
-.bf-back { transform: rotateY(180deg); background: linear-gradient(135deg, #2a3326, #1b2119); box-shadow: inset 0 0 0 10px #232b20, inset 0 0 0 12px #6b6a4a; }
-.bf-spine { position: absolute; left: 50%; top: 0; width: 2px; height: 100%; margin-left: -1px; background: rgba(60,45,25,.35); }
-/* 閉じる：左右のページが背表紙へ向かって起き上がり、表紙どうしが合わさる。
-   .bf-book に filter を掛けると preserve-3d が平らになるので、暗くするのはページの面だけ */
-.book-fall.bf-closing .bf-left { transform: rotateY(89.5deg); }
-.book-fall.bf-closing .bf-right { transform: rotateY(-89.5deg); }
-.book-fall.bf-closing .bf-face { filter: brightness(.5); }
-.book-fall.bf-shut .bf-stage { transition: opacity .6s ease; opacity: 0; }
+/* 終わりの演出（3D の本）〜終了画面：画面上の小さな表示を消す */
+body.is-ending .crosshair, body.is-ending .interact-prompt, body.is-ending .key-guide { display: none !important; }
 
 /* ====== 終わり（全 6 層踏破・ESC の「探索を終える」） ====== */
 .ending {
@@ -239,6 +203,17 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
   font: inherit; font-size: 0.88rem; padding: 9px 18px; cursor: pointer;
   background: transparent; color: var(--paper-ink); border: 1px solid rgba(43,36,27,.5);
 }
+/* 試遊で次の人へ回しやすいよう、リスタートは大きく（Enter / Space でも押せる） */
+.ending-card .btn-again {
+  display: block; width: 100%; margin: 4px 0 0; padding: 16px 18px;
+  font-size: 1.15rem; letter-spacing: 0.14em;
+  background: var(--paper-ink); color: var(--paper); border: none;
+  box-shadow: 0 4px 0 rgba(0,0,0,.25);
+}
+.ending-card .btn-again:hover, .ending-card .btn-again:focus-visible { filter: brightness(1.25); outline: 2px solid rgba(43,36,27,.5); outline-offset: 3px; }
+.ending-card .btn-again small { display: block; margin-top: 4px; font-size: 0.66rem; letter-spacing: 0.2em; opacity: .65; }
+/* 無操作で最初へ戻るまでの残り秒数（控えめに） */
+.ending-card .ending-auto { margin: 10px 0 0; font-size: 0.7rem; letter-spacing: 0.06em; opacity: .5; text-align: center; min-height: 1em; }
 
 /* ====== モーダル（筐体・缶） ====== */
 .overlay-modal {

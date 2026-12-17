@@ -366,6 +366,8 @@ function l0_generate_cell(int $seed, int $gx, int $gz): ?array
         'props'     => $props,
         'interact'  => $interact,
         'lightBad'  => !$warehouse && $t !== 'cab' && ($h % 13 === 0),
+        // 開始部屋の出入口（シードで東・西・北）：導入ムービーの視線と、スイッチ前に覗く融合体の位置に使う
+        'startExit' => $gx === 0 && $gz === -1 ? ($L['exit'] ?? null) : null,
     ];
 }
 

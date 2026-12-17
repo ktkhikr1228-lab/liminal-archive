@@ -3,16 +3,45 @@
 - 本番リポジトリは `C:\Users\katao\Dev\liminal-archive`（GitHub `ktkhikr1228-lab/liminal-archive` の `main`。push で Cloud Run に自動デプロイ）
 - 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）
 - GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
-- Level 0 は docs/stage_map_v5 の 48×48 有限マップ（`backrooms/lobby_map.php`。Solid-First＋重み付き A* の細廊下。地下倉庫 → 鉄扉 → 4×5 の開始部屋 → 案内テープのロング廊下、高天井の吹き抜け・柱の大広間・低天井の小部屋と白いベッド・スケール崩壊廊下・2 階建ての棟・ELV ▲1F）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
+- Level 0 は docs/stage_map_v5 の 48×48 有限マップ（`backrooms/lobby_map.php`。Solid-First＋重み付き A* の細廊下。地下倉庫 → 鉄扉 → 4×5 の開始部屋 → 出口（東・西・北をシードで選ぶ。`startExit`）→ 案内テープのロング廊下、高天井の吹き抜け・柱の大広間・低天井の小部屋と白いベッド・スケール崩壊廊下・2 階建ての棟・ELV ▲1F）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
 - エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などで別エリアへ。行き先は未訪問のエリアだけから抽選（`pickArea`。1 ゲームで同じエリアは二度出ない）
-- 終わり方は 2 つ：全 6 層を訪れたあとの次の遷移で `endRun("archived")`（巨大な開いた本へ落ち、本が閉じる）、ESC の「探索を終える」で `endRun("manual")`。どちらも `sendLog("lost")` で観測記録の棚に残り、スタンプは「収蔵済」
-- 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる。開始から 8 マス以上奥の行き止まりの小部屋に「異質な本棚」（`odd_shelf`、[E] で開いて別エリアへ）
+- 終わり方は 2 つ：全 6 層を訪れたあとの次の遷移で `endRun("archived")`（3D の演出：暗闇の中で巨大な開いた本へ落ち、左右のページがカメラごと閉じる。`three_world.js` の `startEndingBook`）、ESC の「探索を終える」で `endRun("manual")`。どちらも `sendLog("lost")` で観測記録の棚に残り、スタンプは「収蔵済」
+- 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる。開始から 8 マス以上奥の行き止まりの小部屋に「異質な本棚」（`odd_shelf`、[E] で開いて別エリアへ）。開始から 6 マス以上奥の閲覧台の一部に「黒い革の禁書」（`forbidden_desk`、[E] で別エリアへ）
 - 導入ムービーの最後に照明のスイッチは自動で押される（[E] の案内なし）。開始時の場所・階の表示（旧 `.op-time`）は出さない。視線の上下は ±78°（`PITCH_MAX`）
-- 融合体（`app.js` の `updateEntity`）：照明が点いて／エリアに着いて 5 秒（`ENTITY_SPAWN_MS`）で 6 マス以上離れた場所に出る。壁・家具の当たりありで通路を徘徊し、視認（見通し＋前方 ±75°、2.2m 以内は全方向）したときだけ追跡、見失って 3.5 秒で徘徊へ。モーションは AI が Idle / Walk / Attack を指定
+- 融合体（`app.js` の `updateEntity`）：照明が点いて／エリアに着いて 5 秒（`ENTITY_SPAWN_MS`）で 6 マス以上離れた場所に出る。壁・家具の当たりありで通路を徘徊し、視認（見通し＋前方 ±85°、3.3m 以内は全方向）したときだけ追跡。速さ 徘徊 164・捜索 318・追跡 526 cm/s。駐車場・平野には出ない（`ENTITY_OFF_AREAS`）、見失って 3.5 秒で徘徊へ。モーションは AI が Idle / Walk / Attack を指定
+- プールには大きな部屋（5〜6×4〜5 マス・天井 6.2m）が 1〜2 つ。1 つ目の中央の深水の底に「底の見えない穴」があり、縁の塔のスライダー（`void`）か泳いで入ると落ちて別エリアへ。開始の部屋に自販機
+- 落下・捕獲のあとは全エリアで開始地点の近くのベッドの上で目覚める（`findWakeSpot` の 3 段階）
 - 平野は起伏・谷の無い平らな草原（地面は y = 0）。到着は必ず通りの家（12 軒のどれか）の 1F の中。壁で囲んだ通りの壁・扉は青空（`skywall`）
-- プレイ中は HUD なし（中央の点と [E] の案内だけ）。懐中電灯は廃止。ESC で一時停止メニュー
+- プレイ中は HUD なし（中央の点と [E] の案内、左下の控えめな操作ガイド WASD / E / ESC だけ。歩ける間だけ表示）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
+
+### 2026-12-18 試遊の指摘 12 項目：エレベーターの扉・開始部屋の出口・病院のねじれ・駐車場・融合体・目覚めのベッド・操作ガイド・終了画面・図書館の禁書・プールの拡充・3D の終わりの演出
+- ミニゲーム（`arcade/`）・`entity_amalgamation.glb` の `AnimationMixer` は触っていない。リポジトリ直下の BOARD SHIFT（`api/`・`lib/`・`css/`・`js/`・`index.php`）の未コミットの変更は別作業
+- **エレベーターの扉**（`three_world.js`）：原因は `mergeStatic()` がセルの group 直下の Mesh を焼き込むため、扉の板が当たり判定だけ開いて見た目は動かなかったこと。扉の板を `leafHolder`（Group）に入れて焼き込みの対象外にした。
+  駐車場の屋上・平野のエレベーターは `addLiftDoors`（`liftDoors` に登録、`animateLiftDoors` で左右へスライド）。`app.js` の `callLift`：ボタン → 1.1 秒で `world.openLiftNear` で扉が開いてチャイム → 1.7 秒で遷移。平野の扉は `plain_map.php` の `$B->ld`
+- **開始部屋の出口**（`lobby_map.php` の 2 節）：東固定をやめ `$exitDir`（E / W / N）をシードで選ぶ。N は北へ、E/W は横へ 2 マス → 北へ、そこからロング廊下（12〜22 マス）と 2 回目のクランク。`'exit'` を返し、`maze.php` がセル (0,−1) の `startExit` に載せる。
+  120 シードで E 34 / W 43 / N 43、`lb_check` 失敗 0。`app.js` の `setupIntroExit`：導入ムービーで出口の方を見る向き（`MOVIE[5][3]`・`[6][2]`、±180° 以内で回る）と融合体の覗き位置 `PEEKS[dir]` を出口に合わせる。
+  半分の高さの這い通路（`crawl` の辺）の手前の床に黄色の破線（0.22m × 7 本、0.4m 間隔）
+- **病院**：ねじれの入口のカクつき → `updateGravity` の回転を角速度の加減速（`gravW`・`GRAV_ACC` 6.5）に、ゾーンの `snapZ` は瞬間移動をやめて `snapGlide` で滑らかに寄せる。
+  入口の手前に黄色の破線（`hospital_map.php`）と、筒の口の 4 枚の枠で柱・壁の重なりを隠す。`BIOMES.hospital` は `hemi 0.4 → 0.33`・`lightK 0.75`・`panelK 0.55`（実測の平均輝度 144→140、119→116、117→114）
+- **駐車場**：4F → 屋上 → エレベーターまで `walkTo`（実際の重力モードの移動）で到達を確認。4F の斜路と C1 の高架の入口（x 0〜110）は重ならず、(700,1870) を通っても C1 は発火しない
+- **融合体**：駐車場・平野には出さない（`ENTITY_OFF_AREAS`、平野の通りの中も含む）。視認 ±75° → ±85°（`ENTITY_FOV` 1.31 → 1.48）、全方向に気づく距離 2.2m → 3.3m（`ENTITY_NEAR`）。速さ −3.5%：追跡 545→526・徘徊 170→164・捜索 330→318
+- **目覚めのベッド**（`app.js` の `findWakeSpot`）：(1) 開始から 4 マス以内・什器なし → (2) 7 マス以内・±70cm ずらし → (3) 開始の周り 110〜320cm の輪。かご・階段・縦穴・柱・|床の高さ| ≥ 40 のマスは除外。平野は家のチャンクを最大 4 秒待つ。捕獲・落下とも同じ
+- **操作ガイド**（`index.php` の `#key-guide`・`style.css` の `.key-guide`）：左下に WASD 移動 / E 調べる / ESC ポーズ（白 42%・0.68rem）。歩ける間だけ表示。※CLAUDE.md の「HUD は中央の点と [E] だけ」の例外として依頼で追加
+- **終了画面**：「もう一度、地下倉庫へ」を全幅の大きなボタンに（Enter / Space の添え書き）。Enter / Space で即やり直し（表示から 1 秒は受け付けない）。無操作 105 秒（`ENDING_IDLE_S`）で `location.reload()`、残り秒数を `#ending-auto` に控えめに表示。マウス・キー・ホイール・スクロールで計り直し
+- **図書館**：異質な本棚は 8 シードで 23〜52 個・最寄り 8〜9 マス（動作確認済み）。閲覧台の禁書 `forbidden_desk`（`areas.php` の `LIB_TOME_MIN` 6、該当する閲覧台の 1/4）：黒い本・白紙のページ・赤い光。[E]「黒い革の禁書を開く」→ 頁の音と一文 → 1.3 秒で遷移 `door`。8 シードで 2〜7 冊
+- **プール**（`pool_map.php`・`three_world.js`・`app.js`）：大きな部屋 `pool_big`（5〜6×4〜5 マス、天井 `POOL_BIG_H` 620）を 1〜2 つ。内側はすべて深水、縁は浅瀬。
+  1 つ目の中央の深水に `voidHole`（黒い円と錆びた縁）、縁の浅瀬に `slide_tower`（台・手すり・梯子）。経路 `void`：塔の上 1.75m から穴のまわりを 0.85 周しながら下り、水面を割って穴へ → 終点で `startTransition("fall")`。
+  泳いで穴の上（半径 85cm・水面下）に入っても落ちる。開始の部屋の出入口でない角に自販機（`vending`、Level 0 と同じ缶）。60 シードで到達性の検査はすべて通過（作り直し最大 2 回）
+- **終わりの演出（3D）**（`three_world.js` の `startEndingBook`・`updateEndingBook`）：CSS の `#book-fall`・`.bf-*` を削除。終わりの間は世界の描画を止め、専用のシーン（暗闇・スポットライト・遠くの書架の影）を描く。
+  見開き 3.3m × 4.6m のページに観測記録（Canvas に明朝で、右ページに朱の「収蔵済」）。落下 1.5 秒（manual は 0.7 秒・低い位置から）→ 着地（目の高さ 1.6m、弾み）・`playThud` → 1.6 秒読ませる → 1.7 秒で左右の半分が綴じ目の軸で 89.5° 起き上がり、カメラは綴じ目へ沈みながら顔を上げて挟まれる・`playPage` → `playBookShut` → 0.6 秒の暗闇 → 終了画面。
+  時間は `performance.now()` 基準。描画が止まっても 1.5 秒遅れでカードは出す。演出中は中央の点・[E]・操作ガイドを隠す（`body.is-ending`）
+- 検証用：`world.elevatorInfo()`・`liftDoorInfo()`・`openLiftNear()`、`__liminal.walkTo(x, z, n, dt)`（async）・`lastWake()`・`wakeBedInfo()`・`endingBook()`
+- 実測（headless・swiftshader）：ロビーのエレベーター・到着のかご・駐車場の屋上・平野の扉が開くのをスクリーンショットで確認。導入：W の出口で 2° → −27° → 160°（大回りなし）。
+  駐車場・平野で 9 秒待っても融合体は出ない、病院では 5 秒で出る。目覚めのベッド：実際の遷移 10 回とも配置。操作ガイド：プレイ中は表示・一時停止で非表示。
+  図書館：禁書 [E] → hospital、異質な本棚 → parking。プール 4242：塔で `[E] 底の見えない穴へ続くスライダーで滑る` → 滑走 → fall → library、泳いで穴へ → fall。自販機の [E] あり。
+  終わり：落下 → 着地（θ 0）→ 閉じ途中（θ 48°）→ 89.5°・照明 0 → カード、4 つのコールバックすべて発火。残り 101 秒 → 98 秒と減る。Enter で再読み込み。コンソールエラー 0
 
 ### 2026-12-18 遷移の重複禁止・融合体 AI の改修・視線の範囲・スイッチ自動・開始表示の削除・Level 0 のエレベーター距離・プールのアーチ・図書館の出口・平野の平坦化と青空の壁
 - 取り込み：`4b8c778`（リグ付き `entity_amalgamation.glb`・`AnimationMixer`・`hospital_map.php`）。`hospital_map.php` は変更なし。ミニゲーム（`arcade/`）は触っていない

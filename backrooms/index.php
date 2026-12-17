@@ -74,9 +74,12 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
   <div class="fatigue" id="fatigue" aria-hidden="true"></div>
   <div class="eyelids" id="eyelids" aria-hidden="true"></div>
   <div class="blackout" id="blackout" aria-hidden="true"></div>
-  <!-- プレイ中に出す UI は中央の小さな点と [E] の案内だけ -->
+  <!-- プレイ中に出す UI は中央の小さな点と [E] の案内、左下の控えめな操作ガイド（試遊で初めての人にも分かるように常時表示）だけ -->
   <div class="crosshair" aria-hidden="true"></div>
   <div class="interact-prompt hidden" id="interact-prompt"></div>
+  <div class="key-guide hidden" id="key-guide" aria-hidden="true">
+    <span><kbd>WASD</kbd>移動</span><span><kbd>E</kbd>調べる</span><span><kbd>ESC</kbd>ポーズ</span>
+  </div>
 
   <!-- 一時停止メニュー（ESC / マウスのロック解除で開く） -->
   <div class="pause-menu hidden" id="pause-menu" role="dialog" aria-modal="true" aria-label="一時停止">
@@ -154,24 +157,14 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
     </div>
   </div>
 
-  <!-- 終わりの演出：巨大な開いた本の上へ落ち、見開きが閉じる（全 6 層踏破＝archived／ESC の途中終了＝manual） -->
-  <div class="book-fall hidden" id="book-fall" aria-hidden="true">
-    <div class="bf-stage">
-      <div class="bf-book">
-        <div class="bf-page bf-left"><div class="bf-face bf-front"><pre id="bf-log-l"></pre></div><div class="bf-face bf-back"></div></div>
-        <div class="bf-page bf-right"><div class="bf-face bf-front"><pre id="bf-log-r"></pre></div><div class="bf-face bf-back"></div></div>
-        <div class="bf-spine"></div>
-      </div>
-    </div>
-  </div>
-
   <!-- 終わり：本にされて無限図書館の書架へ収められた。観測記録を 1 枚だけ見せる -->
   <div class="ending hidden" id="ending" role="dialog" aria-modal="true" aria-label="収蔵">
     <div class="ending-card">
       <h2 id="ending-title"></h2>
       <p id="ending-lead"></p>
       <pre id="ending-log"></pre>
-      <button type="button" id="btn-again">もう一度、地下倉庫へ</button>
+      <button type="button" id="btn-again" class="btn-again">もう一度、地下倉庫へ<small>Enter / Space</small></button>
+      <p class="ending-auto" id="ending-auto" aria-live="off"></p>
       <div class="book-stamp" id="ending-stamp"></div>
     </div>
   </div>

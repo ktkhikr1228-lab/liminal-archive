@@ -84,7 +84,8 @@ const BIOMES = {
   // lightK / panelK：天井の実ライト・発光パネルの強さの倍率（既定 1）。プールは静かなトーンに抑える
   pool:      { hemiSky: 0xdbeef2, hemiGround: 0x9fc6cf, floor: 0xcfdbe0, wall: 0xcfdbe0, ceil: 0xf3f8f8, light: 0xe4f6fa, fog: 0x6f969e, hemi: 0.18, lightK: 0.35, panelK: 0.45, tex: "pool", fogNear: 18, fogFar: 46 },
   reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 24, fogFar: 38 },
-  hospital:  { hemiSky: 0xeef4f2, hemiGround: 0x8a968f, floor: 0xd2dbd4, wall: 0xffffff, ceil: 0xeef1ee, light: 0xe8f4ff, fog: 0x283030, hemi: 0.4, tex: "hospital" },
+  // 病院：白い壁と床に蛍光灯が強く返ってまぶしいので、環境光 0.4 → 0.33・実ライト 0.75 倍・パネルの発光（ブルームのにじみ）0.55 倍に抑える
+  hospital:  { hemiSky: 0xeef4f2, hemiGround: 0x8a968f, floor: 0xd2dbd4, wall: 0xffffff, ceil: 0xeef1ee, light: 0xe8f4ff, fog: 0x283030, hemi: 0.33, lightK: 0.75, panelK: 0.55, tex: "hospital" },
   cab:       { floor: 0x2b2b2b, wall: 0xc9ccd0, ceil: 0xb9bcbf, light: 0xf4f1e6, fog: 0x5e5749, hemi: 0.5, tex: "cab" },
   // スタートの地下倉庫（閉店後のスーパー）：コンクリート・ブロック壁・冷たい蛍光灯
   warehouse: { floor: 0x8d8b86, wall: 0xa7a59f, ceil: 0x4a4945, light: 0xdfe7ea, fog: 0x17191a },
@@ -2249,6 +2250,49 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     const e = elevMounted.get(key);
     if (e && !open) e.solid.off = false;
   }
+  // 単独で立つエレベーター（駐車場の屋上・平野の草原）の左右 2 枚の扉。[E] で開いてから暗転して別エリアへ
+  // holder：局所座標の Group（+z が扉の正面）。leaves：[{ mesh, x0, dx }]。動くので結合しない
+  const liftDoors = [];
+  function addLiftDoors(group, x, y, z, ry, w, h, t, mat) {
+    const holder = new THREE.Group();
+    holder.position.set(x, y, z);
+    holder.rotation.y = ry;
+    const e = { holder, leaves: [], k: 0, open: false };
+    for (const s of [-1, 1]) {
+      const leaf = new THREE.Mesh(unitBox, mat);
+      leaf.scale.set(w / 2 - 0.01, h, t);
+      leaf.position.set(s * w / 4, h / 2, 0);
+      leaf.castShadow = true; leaf.receiveShadow = true;
+      holder.add(leaf);
+      e.leaves.push({ mesh: leaf, x0: s * w / 4, dx: s * (w / 2 - 0.04) });
+    }
+    group.add(holder);
+    liftDoors.push(e);
+  }
+  // (x, z) cm から 4m 以内のいちばん近い単独エレベーターの扉を開ける。開けたら true
+  function openLiftNear(xCm, zCm) {
+    let best = null, bd = 400 * PX;
+    const p = new THREE.Vector3();
+    for (const e of liftDoors) {
+      if (!e.holder.parent?.parent) continue;
+      e.holder.getWorldPosition(p);
+      const d = Math.hypot(p.x - xCm * PX, p.z - zCm * PX);
+      if (d < bd) { bd = d; best = e; }
+    }
+    if (best) best.open = true;
+    return !!best;
+  }
+  function animateLiftDoors(dt) {
+    for (let i = liftDoors.length - 1; i >= 0; i--) {
+      const e = liftDoors[i];
+      if (!e.holder.parent?.parent) { liftDoors.splice(i, 1); continue; }   // 外したセル・チャンクの分
+      const target = e.open ? 1 : 0;
+      if (Math.abs(target - e.k) < 1e-3) continue;
+      e.k += Math.sign(target - e.k) * Math.min(Math.abs(target - e.k), dt * 1.1);
+      const s = e.k * e.k * (3 - 2 * e.k);
+      for (const L of e.leaves) L.mesh.position.x = L.x0 + L.dx * s;
+    }
+  }
   function animateElevators(dt) {
     for (const [key, e] of elevMounted) {
       const target = elevOpen.get(key) ? 1 : 0;
@@ -2352,7 +2396,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   }
 
   // 3D の本棚を付けない壁（壁掛け・壁際の置き物がある最初の壁）
-  const LIB_WALL_PROPS = new Set(["painting", "board", "log_shelf", "odd_shelf", "reading_desk", "own_log", "log_desk", "desk_monitor", "reception"]);
+  const LIB_WALL_PROPS = new Set(["painting", "board", "log_shelf", "odd_shelf", "reading_desk", "forbidden_desk", "own_log", "log_desk", "desk_monitor", "reception"]);
   // 吹き抜けの上の層：外周のマス（階段室を含む）ごとに、各層の床スラブ・外周の本棚の壁と 3D の棚・吹き抜け側の手すりと読書灯。
   // 最上部（top）は天井スラブ。A は areas.php の atrium（グリッド座標）
   function buildAtriumStack(group, A, S, rnd) {
@@ -2746,6 +2790,11 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     for (const [x, y, z, color, k] of it.l || []) {
       lights.push({ pos: W(x, y, z), color, bad: false, k, biome: "plain", dist: 9, lv: -1 });
     }
+    // 草原のエレベーターの扉（[x, y, z, 幅, 高さ, 厚み] cm、正面は局所 +z）
+    for (const [x, y, z, w, h, t] of it.ld || []) {
+      const P0 = W(x, y, z);
+      addLiftDoors(group, P0.x, P0.y, P0.z, it.ry || 0, w * PX, h * PX, t * PX, plainMat("steeld"));
+    }
   }
   // 平らな地面（y = 0。起伏・谷は無い）：4.25m 区画ごとに草／道路のマテリアル、縦穴の区画は抜く
   function plainGroundMesh(d) {
@@ -3119,8 +3168,10 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           subBox(sub, M.darkSteel, 0.2, 3.0, 1.5, -1.5, 1.5, 0.75);
           subBox(sub, M.darkSteel, 0.2, 3.0, 1.5, 1.5, 1.5, 0.75);
           subBox(sub, M.darkSteel, 3.2, 0.2, 1.5, 0, 2.9, 0.75);
-          subBox(sub, steelLeafMat, 0.68, 2.3, 0.05, -0.35, 1.15, 1.42);
-          subBox(sub, steelLeafMat, 0.68, 2.3, 0.05, 0.35, 1.15, 1.42);
+          // 扉の 2 枚は動くので焼き込まない（[E] で左右へ開く）。奥は暗いかご
+          subBox(sub, M.darkSteel, 2.8, 2.7, 0.04, 0, 1.35, 0.25);
+          { const co = Math.cos(it.ry || 0), si = Math.sin(it.ry || 0);
+            addLiftDoors(group, p.x + 1.42 * si, p.y, p.z + 1.42 * co, it.ry || 0, 1.36, 2.3, 0.05, steelLeafMat); }
           subBox(sub, M.darkSteel, 1.9, 0.18, 0.06, 0, 2.38, 1.44);
           subBox(sub, M.darkSteel, 0.16, 0.3, 0.05, 1.05, 1.2, 1.47);
           subBox(sub, elevBtnMat, 0.06, 0.06, 0.03, 1.05, 1.22, 1.5);
@@ -3224,7 +3275,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     };
     // ---- 歪な病院：サーバーが cm で渡す箱（hr）・物（ベッド・額縁・受付・ベンチ・エレベーター）・扉の廊下の扉（hd） ----
     const hospItems = () => {
-      const HM = { wall: m.wall, floor: m.floor, ceil: m.ceil, dark: darkOpeningMat, black: blackMat, dim: hospDimMat, pit: hospPitMat, rail: hallRailMat };
+      const HM = { wall: m.wall, floor: m.floor, ceil: m.ceil, dark: darkOpeningMat, black: blackMat, dim: hospDimMat, pit: hospPitMat, rail: hallRailMat, tape: tapeMat };
       const P = (a) => new THREE.Vector3(a[0] * PX, a[1] * PX, a[2] * PX);
       const qOf = (it) => new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, it.roll || 0))
         .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.ry || 0, 0)));
@@ -3523,6 +3574,20 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         addBox(group, hallRailMat, 0.05, 1.0, 0.05, cx + sx * hw, top + 0.5, cz + sz * hw);
       }
     }
+    if (pool && c.voidHole) {
+      // 底の見えない穴（大きなプールの中央の深水の底）：真っ黒な円と、縁のほの暗い輪。スライダーはここへ落ちる。歩いて入っても落ちる（app.js）
+      const hx = c.voidHole[0] * PX, hz = c.voidHole[1] * PX;
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.95, 28), blackMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(hx, fy + 0.012, hz);
+      disc.userData.keepUV = true;
+      group.add(disc);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.97, 0.045, 6, 28), rustMat);
+      rim.rotation.x = -Math.PI / 2;
+      rim.position.set(hx, fy + 0.02, hz);
+      rim.userData.keepUV = true;
+      group.add(rim);
+    }
     if (pool && c.drain) {
       // 排水縦穴（-9m）：縁の錆びた枠、隣の水面から流れ落ちる水の膜、底は真っ暗
       addBox(group, blackMat, CS, 0.02, CS, cx, fy - 0.01, cz);
@@ -3562,6 +3627,13 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         // 屈んでくぐれる低い壁穴（幅 1.2m・高さ 1.15m。近づくと視点が下がる）
         holedWall(group, solids, F, [-0.6, 0.6, 0, 1.15], H, m.wall, m.wall, aoW);
         edgeBox(group, casingMat, F, -0.62, 0.62, 1.15, 1.19, -WALL_T - 0.01, WALL_T + 0.01);
+        // 初見でも分かるように、壁穴の両側の床に案内テープと同じ黄色の破線（穴の正面 0.45〜2.9m、0.22m ごとに 0.18m 空ける）
+        for (const s of [1, -1]) {
+          for (let k = 0; k < 7; k++) {
+            const a = 0.45 + k * 0.4, b = a + 0.22;
+            edgeBox(group, tapeMat, F, -0.025, 0.025, 0.0005, 0.0045, s > 0 ? a : -b, s > 0 ? b : -a);
+          }
+        }
       } else if (kind === "steel") {
         // 地下倉庫の重い鉄扉（倉庫側へ開く）。向こう側は Level 0 の壁紙
         holedWall(group, solids, F, [-0.55, 0.55, 0, 2.1], H, m.wall, mOther, aoW);
@@ -3574,12 +3646,16 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         holedWall(group, solids, F, [-0.75, 0.75, 0, 2.25], H, m.wall, outer, aoW);
         casing(group, F, -0.75, 0.75, 2.25, 0.07);
         const e = { leaves: [], solid: null, k: elevOpen.get(key) ? 1 : 0 };
+        // 扉は Group に入れておく（mergeStatic はセルの直下の Mesh だけを 1 つに焼き込むので、直下に置くと動かしても見た目が閉じたまま）
+        const leafHolder = new THREE.Group();
+        group.add(leafHolder);
         for (const [u0, du] of [[-0.375, -0.72], [0.375, 0.72]]) {
           const leaf = new THREE.Mesh(unitBox, brushedMat);
           leaf.scale.set(F.ax ? 0.76 : 0.04, 2.24, F.ax ? 0.04 : 0.76);
           const u = u0 + du * e.k;
           leaf.position.set(F.ex + F.ax * u, 1.12, F.ez + F.az * u);
-          group.add(leaf);
+          leaf.castShadow = true; leaf.receiveShadow = true;
+          leafHolder.add(leaf);
           e.leaves.push({ mesh: leaf, u0, du, F, d: 0 });
         }
         const solid = { cx: F.ex, cz: F.ez, hx: F.ax ? 0.75 : 0.06, hz: F.ax ? 0.06 : 0.75, off: e.k > 0.92 };
@@ -3722,7 +3798,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         const f = side
           ? slideToCorner(c, side, wallFrame(c, side, WALL_T + VENDING_BACK + 0.01), VENDING_HALF_W)
           : { x: cx, z: cz, ry: 0 };
-        addAnchor("vending", f.x, f.z, f.ry);
+        addAnchor("vending", f.x, f.z, f.ry, { y: pool ? Math.max(0, fy) : 0 });   // プールのデッキ（+0.35m）の上に立てる
         // 接地影（本体の中心は正面方向へ (FRONT-BACK)/2 ずれている）
         const so = (VENDING_FRONT - VENDING_BACK) / 2;
         addShadow(group, 1.3, 1.2, f.x + Math.sin(f.ry) * so, f.z + Math.cos(f.ry) * so, f.ry);
@@ -4160,7 +4236,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         solids.push(aabb(cx, cz, ry, 2.06, 0.66));
         addShadow(group, 2.5, 1.1, cx, cz, ry);
         interactAt = { x: cx + si * 0.75, z: cz + co * 0.75 };
-      } else if (p === "own_log" || p === "reading_desk" || p === "log_desk") {
+      } else if (p === "own_log" || p === "reading_desk" || p === "log_desk" || p === "forbidden_desk") {
         // 読書机：緑のシェードの読書灯と本。own_log は開いたままの 1 冊（自分の記録本）
         const side = firstWall(c);
         const f = side ? wallFurn("desk", side) : (furn("desk", cx, cz, rr(3) * Math.PI * 2), { x: cx, z: cz, ry: rr(3) * Math.PI * 2 });
@@ -4177,6 +4253,15 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.02, 0.727, bk.z - si * 0.02, f.ry - 0.04);
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.25, 0.727, bk.z - si * 0.25, f.ry + 0.04);
           addBox(group, M.binder, 0.47, 0.01, 0.32, bk.x + co * 0.135, 0.72, bk.z - si * 0.135, f.ry);
+        } else if (p === "forbidden_desk") {
+          // 禁書：黒い革の表紙が開いたまま、白紙のページの縁から赤い光が薄く漏れる（[E] で開くと別エリアへ）
+          const glow = propMat(0x2a0000, 0xff2a1a, 1.2);
+          addBox(group, propMat(0x0b0807), 0.52, 0.016, 0.36, bk.x, 0.722, bk.z, f.ry);
+          addBox(group, propMat(0xf4f1ea, 0xffffff, 0.12), 0.235, 0.014, 0.32, bk.x - co * 0.123, 0.731, bk.z + si * 0.123, f.ry - 0.03);
+          addBox(group, propMat(0xf4f1ea, 0xffffff, 0.12), 0.235, 0.014, 0.32, bk.x + co * 0.123, 0.731, bk.z - si * 0.123, f.ry + 0.03);
+          addBox(group, glow, 0.5, 0.004, 0.006, bk.x - si * 0.165, 0.73, bk.z - co * 0.165, f.ry);
+          addBox(group, glow, 0.5, 0.004, 0.006, bk.x + si * 0.165, 0.73, bk.z + co * 0.165, f.ry);
+          addLight(bk.x, 0.95, bk.z, 0xff3a22, 0.16);
         } else if (p === "own_log") {
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x - co * 0.115, 0.727, bk.z + si * 0.115, f.ry - 0.04);
           addBox(group, M.paper, 0.22, 0.012, 0.3, bk.x + co * 0.115, 0.727, bk.z - si * 0.115, f.ry + 0.04);
@@ -4186,7 +4271,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         }
         const front = at(0, 0.75);
         interactAt = { x: front.x, z: front.z };
-        if (p === "reading_desk") addChair(group, solids, front.x, front.z, f.ry + Math.PI + (rr(9) - 0.5) * 0.6, "chair_wood");
+        if (p === "reading_desk" || p === "forbidden_desk") addChair(group, solids, front.x, front.z, f.ry + Math.PI + (rr(9) - 0.5) * 0.6, "chair_wood");
       } else if (p === "bench_long") {
         // 待合室の長椅子（4 人掛け。鉄の脚にビニールの座面）
         const side = firstWall(c);
@@ -4247,6 +4332,15 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         addBox(group, M.concrete, 1.5, 0.12, 0.16, cx, 0.06, sz);
         addBox(group, propMat(0xd9c23a), 0.3, 0.005, 0.17, cx - 0.5, 0.122, sz);
         addBox(group, propMat(0xd9c23a), 0.3, 0.005, 0.17, cx + 0.5, 0.122, sz);
+      } else if (pool && p === "slide_tower") {
+        // 底の見えない穴へのスライダーの塔：浅瀬に立つ 4 本脚の台（上面 1.45m）と、部屋の内側へ下りる梯子。台の縁から樋が始まる
+        const topY = 1.45;
+        for (const [ux, uz] of [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]]) addBox(group, slideMats.pole, 0.09, topY - fy, 0.09, cx + ux, (fy + topY) / 2, cz + uz);
+        addBox(group, slideMats.pole, 1.25, 0.08, 1.25, cx, topY - 0.04, cz);
+        for (const [ux, uz, w, d] of [[0, -0.6, 1.25, 0.04], [0, 0.6, 1.25, 0.04], [-0.6, 0, 0.04, 1.25], [0.6, 0, 0.04, 1.25]]) addBox(group, ladderMat, w, 0.04, d, cx + ux, topY + 0.85, cz + uz);
+        for (const [ux, uz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) addBox(group, ladderMat, 0.04, 0.85, 0.04, cx + ux, topY + 0.42, cz + uz);
+        for (let y = fy + 0.3; y < topY; y += 0.3) addBox(group, ladderMat, 0.5, 0.03, 0.04, cx, y, cz + 0.66);
+        solids.push(aabb(cx, cz, 0, 1.3, 1.3));
       } else if (pool && p === "pool_ladder") {
         // プールの梯子：底からデッキの高さの上まで、手すり 2 本と踏み桟
         const side = firstWall(c);
@@ -4903,7 +4997,162 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   window.addEventListener("resize", resize);
   resize();
 
+  // ---- 終わりの演出（3D）：暗闇の中、巨大な開いた本の見開きへ落ち、左右のページがカメラごと閉じる ----
+  // 世界の描画は止め、専用のシーン（本・スポットライト・遠くの書架の影）だけを描く。時間の進みは performance.now() 基準（ヘッドレスの低 fps でも長さは同じ）
+  let endStage = null;
+  function endPageTexture(lines, side, kind) {
+    const cv = document.createElement("canvas");
+    cv.width = 1024; cv.height = 1400;
+    const g = cv.getContext("2d");
+    // 紙の地（小口側がわずかに焼けた色）と、綴じ目側の影
+    const grad = g.createLinearGradient(0, 0, 1024, 0);
+    grad.addColorStop(0, "#ddd2b6"); grad.addColorStop(0.12, "#efe6cf"); grad.addColorStop(0.88, "#f1e9d4"); grad.addColorStop(1, "#ddd2b6");
+    g.fillStyle = grad; g.fillRect(0, 0, 1024, 1400);
+    const gx = side < 0 ? 1024 : 0, gs = g.createLinearGradient(gx, 0, gx + side * 150, 0);
+    gs.addColorStop(0, "rgba(60,45,25,.45)"); gs.addColorStop(1, "rgba(60,45,25,0)");
+    g.fillStyle = gs; g.fillRect(side < 0 ? 874 : 0, 0, 150, 1400);
+    const FONT = '"Yu Mincho","Hiragino Mincho ProN","Noto Serif JP",serif';
+    g.fillStyle = "rgba(30,22,12,.92)";
+    g.font = `50px ${FONT}`;
+    g.textBaseline = "top";
+    let y = 150;
+    if (side < 0) { g.font = `36px ${FONT}`; g.fillText("観 測 記 録", 110, 86); g.font = `50px ${FONT}`; y = 180; }
+    for (const ln of lines) {
+      // 長い行は折り返す
+      let rest = ln;
+      do {
+        let n = rest.length;
+        while (n > 1 && g.measureText(rest.slice(0, n)).width > 810) n--;
+        g.fillText(rest.slice(0, n), 110, y);
+        rest = rest.slice(n);
+        y += 96;
+      } while (rest && y < 1300);
+      if (y >= 1300) break;
+    }
+    if (side > 0 && kind === "archived") {
+      // 収蔵印（朱）
+      g.save(); g.translate(760, 1180); g.rotate(-0.12);
+      g.strokeStyle = "rgba(168,36,28,.8)"; g.lineWidth = 7; g.strokeRect(-110, -54, 220, 108);
+      g.fillStyle = "rgba(168,36,28,.8)"; g.font = 'bold 58px "Yu Mincho","Hiragino Mincho ProN","Noto Serif JP",serif';
+      g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("収蔵済", 0, 4); g.restore();
+    }
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  }
+  function startEndingBook({ left = [], right = [], kind = "archived", onLand, onClose, onShut, onDone } = {}) {
+    stopEndingBook();
+    const sc = new THREE.Scene();
+    sc.background = new THREE.Color(0x020202);
+    sc.fog = new THREE.Fog(0x020202, 9, 26);
+    const W = 3.3, D = 4.6, BH = 0.28;     // ページ 1 枚の幅・天地（m）・紙束の厚み
+    const cover = new THREE.MeshStandardMaterial({ color: 0x1f2a1d, roughness: 0.75 });
+    const edge = new THREE.MeshStandardMaterial({ color: 0xd8cdb0, roughness: 0.95 });
+    const halves = [];
+    for (const side of [-1, 1]) {
+      // 回転軸＝綴じ目（ページ面の高さ）。閉じると両方のページ面が x=0 の面で合わさる
+      const half = new THREE.Group();
+      half.position.set(0, BH, 0);
+      const geo = new THREE.PlaneGeometry(W, D, 24, 1);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const u = (pos.getX(i) + W / 2) / W;           // 0..1（side<0 は 1 が綴じ目側）
+        const d = side < 0 ? 1 - u : u;                 // 綴じ目からの割合
+        pos.setZ(i, -0.09 * Math.exp(-d * 9) + 0.035 * Math.sin(Math.PI * Math.min(1, d * 1.15)));
+      }
+      geo.computeVertexNormals();
+      const page = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: endPageTexture(side < 0 ? left : right, side, kind), roughness: 0.92 }));
+      page.rotation.x = -Math.PI / 2;
+      page.position.x = side * W / 2;
+      half.add(page);
+      const block = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, BH - 0.02, D - 0.08), edge);
+      block.position.set(side * W / 2, -BH / 2 - 0.01, 0);
+      half.add(block);
+      const cv = new THREE.Mesh(new THREE.BoxGeometry(W + 0.12, 0.05, D + 0.2), cover);
+      cv.position.set(side * (W / 2 + 0.06), -BH - 0.025, 0);
+      half.add(cv);
+      sc.add(half);
+      halves.push({ half, side });
+    }
+    const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, D + 0.2, 12, 1, false, Math.PI / 2, Math.PI), cover);
+    spine.rotation.x = Math.PI / 2;
+    spine.position.y = -0.04;
+    sc.add(spine);
+    // 遠くの書架の影（無限図書館の底。ほとんど闇に沈んでいる）
+    const shelfMat = new THREE.MeshStandardMaterial({ color: 0x2a2017, roughness: 1 });
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2 + (i % 3) * 0.07, r = 13 + (i % 4) * 2.2;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(3.2, 9 + (i % 5), 0.6), shelfMat);
+      m.position.set(Math.cos(a) * r, 3.5, Math.sin(a) * r);
+      m.lookAt(0, 3.5, 0);
+      sc.add(m);
+    }
+    const spot = new THREE.SpotLight(0xffe2b0, 0, 40, 0.42, 0.55, 1.2);
+    spot.position.set(0.6, 14, 2.2);
+    spot.target.position.set(0, 0, -0.2);
+    sc.add(spot, spot.target);
+    const hemi = new THREE.HemisphereLight(0x8a7a60, 0x050403, 0);
+    sc.add(hemi);
+    const cam = new THREE.PerspectiveCamera(58, camera.aspect, 0.02, 80);
+    const arch = kind === "archived";
+    const T = { fall: arch ? 1.5 : 0.7, read: 1.6, close: 1.7, dark: 0.6 };
+    T.land = T.fall; T.closeAt = T.fall + T.read; T.shutAt = T.closeAt + T.close; T.done = T.shutAt + T.dark;
+    endStage = { sc, cam, halves, spot, hemi, T, arch, t0: performance.now(), fired: {}, cb: { onLand, onClose, onShut, onDone }, theta: 0 };
+    return { ...T };
+  }
+  function stopEndingBook() {
+    if (!endStage) return;
+    endStage.sc.traverse((o) => { o.geometry?.dispose(); if (o.material) { o.material.map?.dispose(); o.material.dispose(); } });
+    endStage = null;
+  }
+  const _endLook = new THREE.Vector3();
+  function updateEndingBook(now) {
+    const E = endStage, T = E.T, t = (now - E.t0) / 1000;
+    const fire = (k, at) => { if (t >= at && !E.fired[k]) { E.fired[k] = true; try { E.cb[k]?.(); } catch (e) { console.error(e); } } };
+    fire("onLand", T.land); fire("onClose", T.closeAt); fire("onShut", T.shutAt); fire("onDone", T.done);
+    const sm = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+    const cam = E.cam;
+    cam.aspect = camera.aspect;
+    // 照明：落ちるにつれて明るく、閉じるにつれて暗く、閉じたら真っ暗
+    const lit = sm(t / (T.fall * 0.8)) * (1 - sm((t - T.closeAt - T.close * 0.35) / (T.close * 0.75)));
+    E.spot.intensity = 95 * lit;
+    E.hemi.intensity = 0.22 * lit;
+    // 着地の目の高さ：ページ面（+0.28m）の上 1.6m。手前の天（下端）寄りに立ち、見開き全体を見下ろす
+    const EY = 1.9, EZ = 2.15;
+    let x = 0, y, z = EZ, lx = 0, ly = 0, lz = -0.75, roll = 0;
+    if (t < T.fall) {
+      // 落下：加速しながら見開きへ。わずかに回転しながら
+      const f = t / T.fall, h0 = E.arch ? 24 : 6;
+      y = EY + (h0 - EY) * (1 - f * f);
+      z = EZ + (1 - f) * 0.8;
+      roll = (1 - f) * (E.arch ? 0.5 : 0.15);
+    } else if (t < T.closeAt) {
+      // 着地：少し沈んで戻る（紙束の弾み）
+      const f = (t - T.land) / 0.4;
+      y = EY - (f < 1 ? Math.sin(Math.PI * f) * 0.18 : 0);
+    } else {
+      // 閉じる：綴じ目へ沈みながら顔を上げ、起き上がる左右のページの間に挟まれる
+      const f = sm((t - T.closeAt) / T.close);
+      y = EY - 1.0 * f; z = EZ - 1.0 * f;
+      ly = 0.9 * f; lz = -0.75 - 1.3 * f;
+    }
+    E.theta = (Math.PI / 2) * 0.995 * Math.pow(sm((t - T.closeAt) / T.close), 1.35);
+    for (const { half, side } of E.halves) half.rotation.z = side < 0 ? -E.theta : E.theta;
+    cam.position.set(x, y, z);
+    cam.up.set(Math.sin(roll), Math.cos(roll), 0);
+    cam.lookAt(_endLook.set(lx, ly, lz));
+    cam.updateProjectionMatrix();
+  }
+  const endingBookInfo = () => endStage && { t: +((performance.now() - endStage.t0) / 1000).toFixed(2), theta: +(endStage.theta * 180 / Math.PI).toFixed(1), fired: Object.keys(endStage.fired), cam: endStage.cam.position.toArray().map((v) => +v.toFixed(2)), light: +endStage.spot.intensity.toFixed(1) };
+
   function render(now) {
+    if (endStage) {
+      lastRenderAt = now;
+      updateEndingBook(now);
+      renderer.render(endStage.sc, endStage.cam);
+      return;
+    }
     const dtr = lastRenderAt ? Math.min(0.1, (now - lastRenderAt) / 1000) : 0;
     trackFps(now);
     animateDoors(dtr);
@@ -4911,6 +5160,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     animateSignals(now);
     animateRain(dtr);
     animateElevators(dtr);
+    animateLiftDoors(dtr);
     animateGlitch(now);
     animateEntity(now, dtr);
     const camKey = `${Math.floor(camera.position.x / CS)},${Math.floor(camera.position.z / CS)}`;
@@ -5002,6 +5252,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     hdoorsMounted.clear();
     elevOpen.clear();
     elevMounted.clear();
+    liftDoors.length = 0;
     currentBiome = "";
   }
   function setLightSwitch(on) { switchOn = on; }
@@ -5009,7 +5260,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   return {
     mountCell, unmountCell, remountCell, blocked, interactPoint, setCamera, setFloorView, setBiome, setDogMode, setEntity, render,
     setVisualList, setExposure, setQuality, toggleDoor, isDoorOpen: (k) => !!doorOpen.get(k),
-    setPower, setLightSwitch, setGravityQuat, setWeatherFog, setElevatorDoor, isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
+    setPower, setLightSwitch, setGravityQuat, setWeatherFog, setElevatorDoor, openLiftNear,
+    liftDoorInfo: () => liftDoors.filter((e) => e.holder.parent?.parent).map((e) => { const p = e.holder.getWorldPosition(new THREE.Vector3()); return { x: Math.round(p.x / PX), z: Math.round(p.z / PX), k: +e.k.toFixed(2), open: e.open }; }), isElevatorOpen: (k) => (elevMounted.get(k)?.k ?? 0) > 0.92,
+    elevatorInfo: () => [...elevMounted].map(([k, e]) => ({ key: k, k: +e.k.toFixed(3), open: !!elevOpen.get(k), solidOff: !!e.solid.off })),
     setElevatorFloor, setPlateText, resetWorld, placeWakeBed, rectFree, shelfInfo,
     // 検査用：融合体の読み込み状態と見た目、目覚めのベッド
     entityInfo: () => {
@@ -5046,7 +5299,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     },
     hospInfo: () => ({ beds: instancers.bed.count(), bedSource: instancers.bed.source(), hdoors: hdoorsMounted.size, open: [...hdoorOpen],
       openAngles: [...hdoorsMounted].map(([i, d]) => [i, +d.angle.toFixed(2)]) }),
-    waveDrop, waveProbe, showSlideTube, hideSlideTube,
+    waveDrop, waveProbe, showSlideTube, hideSlideTube, startEndingBook, stopEndingBook, endingBookInfo,
     waveInfo: () => ({ mode: wave.mode, active: wave.active, floatRT: waveFloat, n: WAVE_N, size: WAVE_SIZE, hz: WAVE_HZ, steps: wave.steps, drops: wave.drops,
       maskWater: wave.maskWater, recenters: wave.recenters, origin: wave.origin.toArray(), mirror: mirror.on, mirrorRenders: mirror.renders, poolCells: poolCells.size }),
     rendererInfo: () => ({ powerPreference: renderer.getContext().getContextAttributes()?.powerPreference ?? null, fogNear: scene.fog.near, fogFar: scene.fog.far,

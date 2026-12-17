@@ -167,25 +167,58 @@ function lb_try(int $seed, int $try): ?array
     $deco[$idx($ox, $oz)]['N'] = 'steel';
     $doors[$key($idx($ox, $oz - 1), $idx($ox, $oz))] = $idx($ox, $oz);   // 鉄扉は倉庫側のセルが持つ
 
-    // ---- 2. クランクのロング廊下：東の出入口 (3,-2) → 東へ 2 → 北へ → 西へ 18〜22 マス ----
-    $setCorr($ox + 4, $oz - 2);
-    $setCorr($ox + 5, $oz - 2);
-    $regDoor($entry['id'], 'E', $idx($ox + 3, $oz - 2), $idx($ox + 4, $oz - 2));
-    $tz = $oz - 7;
-    for ($z = $oz - 3; $z >= $tz; $z--) {
-        $setCorr($ox + 5, $z);
+    // ---- 2. クランクのロング廊下：開始部屋の出入口はシードで東・西・北のどれか ----
+    //   東 (3,-2)：東へ 2 → 北へ → 部屋の上を越えて西へロング廊下 18〜22 マス
+    //   西 (0,-2)：西へ 2 → 北へ → さらに西へロング廊下
+    //   北 (2,-5)：北へ 3 → 西（余白があれば 1/3 で東）へロング廊下
+    //   どの場合も、ロング廊下の端から北へ 2 段目のクランク → 上で折り返す
+    $exitDir = ['E', 'W', 'N'][$rnd(3)];
+    $tape = [];
+    if ($exitDir === 'N') {
+        $nx = $ox + 2;
+        $tz = $oz - 8;
+        $regDoor($entry['id'], 'N', $idx($nx, $oz - 5), $idx($nx, $oz - 6));
+        for ($z = $oz - 6; $z >= $tz; $z--) {
+            $setCorr($nx, $z);
+        }
+        $turnX = $nx;
+        $ld = $N - 5 - $nx >= 12 && $rnd(3) === 0 ? 1 : -1;   // 東は余白が 12 マス以上あるときだけ
+        for ($z = $oz - 2; $z >= $tz; $z--) {
+            $tape[] = [$nx, $z, 'z', -1];
+        }
+        $exitInfo = ['dir' => 'N', 'door' => [$nx - $ox, -5], 'turn' => [$nx - $ox, $tz - $oz], 'ld' => $ld];
+    } else {
+        $sx = $exitDir === 'E' ? 1 : -1;
+        $dX = $sx > 0 ? $ox + 3 : $ox;            // 出入口のある部屋側のセル
+        $c2 = $dX + 2 * $sx;                       // 北へ折れる角
+        $setCorr($dX + $sx, $oz - 2);
+        $setCorr($c2, $oz - 2);
+        $regDoor($entry['id'], $exitDir, $idx($dX, $oz - 2), $idx($dX + $sx, $oz - 2));
+        $tz = $oz - 7;
+        for ($z = $oz - 3; $z >= $tz; $z--) {
+            $setCorr($c2, $z);
+        }
+        $turnX = $c2;
+        $ld = -1;   // 東口は部屋の上を越えて西へ折り返す（コの字）、西口はそのまま西へ（階段状のクランク）
+        for ($x = $dX - 2 * $sx; $x !== $c2 + $sx; $x += $sx) {
+            $tape[] = [$x, $oz - 2, 'x', $sx];
+        }
+        for ($z = $oz - 3; $z >= $tz; $z--) {
+            $tape[] = [$c2, $z, 'z', -1];
+        }
+        $exitInfo = ['dir' => $exitDir, 'door' => [$dX - $ox, -2], 'turn' => [$c2 - $ox, -2], 'ld' => $ld];
     }
     $longLen = 18 + $rnd(5);
-    $endX = max(4, $ox + 5 - $longLen);
-    $longLen = $ox + 5 - $endX;
-    for ($x = $endX; $x <= $ox + 5; $x++) {
+    $endX = $ld < 0 ? max(4, $turnX - $longLen) : min($N - 5, $turnX + $longLen);
+    $longLen = abs($turnX - $endX);
+    for ($x = min($endX, $turnX); $x <= max($endX, $turnX); $x++) {
         $setCorr($x, $tz);
     }
     // 途中部屋（入口 1 つの行き止まり。1 つ目は低天井）
     $mid = [];
     foreach ([5, 11, $longLen - 3] as $k => $off) {
-        $mx = $ox + 5 - $off;
-        if ($mx < 6 || $mx > $N - 6 || $mx - $endX < 4) {
+        $mx = $turnX + $ld * $off;
+        if ($mx < 6 || $mx > $N - 6 || abs($mx - $endX) < 4) {
             continue;
         }
         $south = $k % 2 === 0;
@@ -193,10 +226,10 @@ function lb_try(int $seed, int $try): ?array
         $rh = 3 + $rnd(2);
         $rx = max(3, min($N - 3 - $rw, $mx - intdiv($rw, 2)));
         $rz = $south ? $tz + 2 : $tz - 1 - $rh;
-        if ($south && $rx + $rw > $ox - 3) {
-            continue;
+        if ($south && $rx < $ox + 7 && $rx + $rw > $ox - 3) {
+            continue;   // 開始部屋の上には置かない
         }
-        if ($rx <= $endX + 1) {
+        if ($rx <= $endX + 1 && $rx + $rw - 1 >= $endX - 1) {
             continue;   // 2 段目のクランク廊下（x = endX）に横付けしない
         }
         if (!$canPlace($rx, $rz, $rw, $rh, 1)) {
@@ -209,7 +242,7 @@ function lb_try(int $seed, int $try): ?array
         $regDoor($r['id'], $south ? 'N' : 'S', $idx($dx, $south ? $dz + 1 : $dz - 1), $idx($dx, $dz));
         $mid[] = $r['id'];
     }
-    // 2 段目のクランク：西端から北へ 14〜18、上で東へ 8〜12
+    // 2 段目のクランク：ロング廊下の端から北へ 14〜18、上でロング廊下と逆向きへ 8〜12
     $northLen = 14 + $rnd(5);
     $nz = max(5, $tz - $northLen);
     for ($z = $nz; $z < $tz; $z++) {
@@ -218,7 +251,11 @@ function lb_try(int $seed, int $try): ?array
         }
     }
     $hook = 8 + $rnd(5);
-    for ($x = $endX; $x <= min($N - 4, $endX + $hook); $x++) {
+    for ($q = 0; $q <= $hook; $q++) {
+        $x = $endX - $ld * $q;
+        if ($x < 3 || $x > $N - 4) {
+            break;
+        }
         if ($T[$idx($x, $nz)] === null) {
             $setCorr($x, $nz);
         }
@@ -746,16 +783,13 @@ function lb_try(int $seed, int $try): ?array
     foreach ($entry['cells'] as $c) {
         $tut[$c] = true;
     }
-    // 開始部屋の中央の行 → 東の出入口 → 東へ → 北へ → ロング廊下を西へ 13 マス
-    $tape = [];
-    for ($x = $ox + 1; $x <= $ox + 5; $x++) {
-        $tape[] = [$x, $oz - 2, 'x', 1];
-    }
-    for ($z = $oz - 3; $z >= $tz; $z--) {
-        $tape[] = [$ox + 5, $z, 'z', -1];
-    }
-    for ($x = $ox + 4; $x >= max($endX + 1, $ox + 5 - 13); $x--) {
-        $tape[] = [$x, $tz, 'x', -1];
+    // 開始部屋の中 → 出入口 → 角まで（2. で積んだ分）→ ロング廊下を 13 マス
+    for ($q = 1; $q <= 13; $q++) {
+        $x = $turnX + $ld * $q;
+        if ($x === $endX) {
+            break;
+        }
+        $tape[] = [$x, $tz, 'x', $ld];
     }
     foreach ($tape as $n => [$x, $z, $ax, $dd]) {
         $guide[$idx($x, $z)] = ['axis' => $ax, 'dir' => $dd, 'arrow' => $n % 3 === 1];
@@ -936,7 +970,7 @@ function lb_try(int $seed, int $try): ?array
         'seed' => $seed, 'ox' => $ox, 'oz' => $oz, 'N' => $N,
         'T' => $T, 'RID' => $RID, 'H' => $H, 'rooms' => $rooms, 'doors' => $doors, 'part' => $part, 'deco' => $deco,
         'spots' => $spots, 'pillars' => $pillars, 'guide' => $guide, 'tut' => $tut, 'stair' => $stair, 'entries' => $entries,
-        'dead' => $dead, 'silent' => $silent, 'up' => $up, 'entry' => $entry['id'], 'wingShaft' => $wingShaft,
+        'dead' => $dead, 'silent' => $silent, 'up' => $up, 'entry' => $entry['id'], 'wingShaft' => $wingShaft, 'exit' => $exitInfo,
         'tags' => [
             'atrium' => $atr['id'] ?? null, 'elv' => $elv['id'] ?? null, 'cab' => $cab, 'scale' => $scale['id'] ?? null,
             'hall' => $hall['id'] ?? null, 'wing' => $wing['id'] ?? null, 'lows' => $lows, 'mid' => $mid,

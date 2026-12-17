@@ -39,6 +39,7 @@ const AREA_INFO = [
 const AR_OX = 12;   // セル (0,0) が区画 (0,0) の lx=12, lz=12 になるようにずらす
 const AR_OZ = 12;
 const LIB_EXIT_MIN = 8;   // 図書館の異質な本棚（出口）は開始地点からこのマス数（チェビシェフ距離）以上奥だけ
+const LIB_TOME_MIN = 6;   // 閲覧台の禁書（もう 1 つの出口）は開始地点からこのマス数以上奥だけ
 
 function area_is_cab(int $gx, int $gz): bool
 {
@@ -393,7 +394,11 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                     }
                 } else {
                     $desk = $type === 'reading' ? 20 : 6;
-                    if ($r < $desk) {
+                    if ($r < $desk && !$nearSpawn && max(abs($gx), abs($gz)) >= LIB_TOME_MIN && coord_hash($seed, $gx, $gz, 77) % 4 === 0) {
+                        // 閲覧台の禁書：黒い革の本が開いたまま。[E] で開くと白紙のページに吸い込まれて別エリアへ（異質な本棚と並ぶ自発的な出口）
+                        $props[] = 'forbidden_desk';
+                        $interact = ['kind' => 'library_tome', 'label' => '[E] 黒い革の禁書を開く'];
+                    } elseif ($r < $desk) {
                         $props[] = 'reading_desk';
                         $interact = $book;
                     } elseif ($r < $desk + 2 && !$nearSpawn) {

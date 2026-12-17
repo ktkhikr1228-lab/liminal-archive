@@ -326,6 +326,7 @@ final class PlBuild
     public array $cyl = [];   // [m, x, y, z, r, h, c]
     public array $f = [];     // [kind, x, y, z, ry]
     public array $l = [];     // [x, y, z, color, k]
+    public array $ld = [];    // [x, y, z, w, h, t]：左右に開くエレベーターの扉（動くので別に描く。正面は局所 +z）
 
     public function box(string $m, float $x0, float $y0, float $z0, float $x1, float $y1, float $z1, int $c = 1): void
     {
@@ -400,7 +401,7 @@ final class PlBuild
 
     public function data(): array
     {
-        return ['b' => $this->b, 'ob' => $this->ob, 'tri' => $this->tri, 'cyl' => $this->cyl, 'f' => $this->f, 'l' => $this->l];
+        return ['b' => $this->b, 'ob' => $this->ob, 'tri' => $this->tri, 'cyl' => $this->cyl, 'f' => $this->f, 'l' => $this->l, 'ld' => $this->ld];
     }
 }
 
@@ -609,8 +610,8 @@ function pl_lift(array &$pi, array $c, float $g): array
     $B->box('conc', -190, -100, -190, 190, 8, 190);
     $B->box('elev', -130, 8, -130, 130, 320, 130);
     $B->box('trim', -138, 320, -138, 138, 334, 138, 0);
-    $B->box('steeld', -56, 8, 130, -1, 228, 134, 0);
-    $B->box('steeld', 1, 8, 130, 56, 228, 134, 0);
+    $B->box('black', -54, 8, 130, 54, 226, 130.8, 0);   // 扉の奥（開くと見える暗いかご）
+    $B->ld[] = [0, 8, 132, 112, 220, 4];
     $B->box('frame', -66, 8, 130, -56, 238, 136, 0);
     $B->box('frame', 56, 8, 130, 66, 238, 136, 0);
     $B->box('frame', -66, 228, 130, 66, 238, 136, 0);
