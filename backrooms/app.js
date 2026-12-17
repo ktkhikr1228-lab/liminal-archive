@@ -205,7 +205,10 @@ import { createWorld, STAIR } from "./three_world.js";
   const wetAt = (c) => !!c?.water && (c.floorY ?? 0) < 0;
   const OPP = { N: "S", S: "N", W: "E", E: "W" };
   const ALL_WALLS = { N: true, S: true, W: true, E: true };
-  // 階段のセル上の段の高さ（cm）。階段室は壁から壁までが段
+  // 階段のセル上の段の高さ（cm）。階段室は壁から壁までが段。
+  // 見た目は 1 セル 12 段（1 段 = fh / 24。踏面の上端は (k + 1) 段分）なので、斜面を半段持ち上げて
+  // 足元と踏面のずれを 0〜1 段（めり込み）から ±半段に揃える。踊り場（fh）より上には出さない
+  const STAIR_STEPS = 12;
   function stairAt(c, x, z) {
     const s = c.stair, fh = c.up?.floorH || FLOOR_H;
     const lx = x - c.gx * CS, lz = z - c.gz * CS;
@@ -215,7 +218,7 @@ import { createWorld, STAIR } from "./three_world.js";
     else if (s.dir === "W") t = 1 - lx / CS;
     else t = lx / CS;
     t = Math.min(1, Math.max(0, t));
-    return ((s.part + t) * fh) / 2;
+    return Math.min(fh, ((s.part + t) * fh) / 2 + fh / (4 * STAIR_STEPS));
   }
   // 2 階の高さでの壁：2 階の床のセルはそのセルの 2 階の壁。階段室は上る向き（2 段目は踊り場、1 段目は 2 段目）と、
   // 2 段目の後ろ（1 段目）だけ開いている。棟の外は全部壁
@@ -1414,8 +1417,9 @@ import { createWorld, STAIR } from "./three_world.js";
     lockPointer();
   }
   // ---- スイッチ前に覗く融合体（見た目だけ。entity.active は立てないので追跡・捕獲は起きない） ----
-  // 部屋の東の出入口（x = 1360, z -680〜-340）のすぐ外。北の壁の陰（z -900）から、出入口の中（z -560）まで顔を出しては引っ込む
-  const PEEK = { x: 1450, hideZ: -900, showZ: -560, period: 5200 };
+  // 部屋の東の出入口（セル (3,-2) の東の辺。x = 1360, z -680〜-340）の先、廊下が北へ折れる角（セル (5,-2)、x 1700〜2040）。
+  // 北の廊下の陰（z -1000）から、出入口の真正面（z -540）まで顔を出しては引っ込む
+  const PEEK = { x: 1870, hideZ: -1000, showZ: -540, period: 5200 };
   let peekShown = false;
   function updatePeek(now) {
     if (levelPowered || area !== "lobby" || sealState < 1) { hidePeek(); return; }

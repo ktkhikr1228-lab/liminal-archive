@@ -3224,7 +3224,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
 
     // 天井＋照明パネル（屋外は天井なし）。吹き抜けは天井の代わりに白い霧の面、照明は霧の上から落ちてくる光だけ
-    const atrium = c.fogTop || c.zone === "atrium";
+    // （Level 0 の吹き抜けは白い霧にせず、天井と照明のある高い空間）
+    const atrium = c.fogTop || (c.zone === "atrium" && c.area !== "lobby");
     if (atrium) {
       addBox(group, atriumTopMat, CS, 0.02, CS, cx, wh, cz);
       if ((c.gx + c.gz) % 2 === 0) addLight(cx, 5.2, cz, BIOMES[c.biome]?.light ?? BIOMES.lobby.light, 0.85);
@@ -3374,8 +3375,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
 
     // 天井高の違う部屋の境目：高い側が、低い側の天井から自分の天井まで段差の垂れ壁を下ろす
-    // （steps はサーバーから cm で届く。プールだけ m に直して比べる。ほかのエリアは従来どおり）
-    const stepH = (dir) => ((pool || c.area === "hospital") && c.steps?.[dir] !== undefined ? c.steps[dir] * PX : c.steps?.[dir]);
+    // steps はどのエリアもサーバーから cm で届くので m に直して比べる
+    // （以前はプールと病院だけ直していて、ロビーと図書館は cm のまま m と比べたため段差の垂れ壁が描かれず、低い隣への開口の上に隙間が空いていた）
+    const stepH = (dir) => (c.steps?.[dir] !== undefined ? c.steps[dir] * PX : undefined);
     for (const dir of Object.keys(c.steps || {})) {
       const h2 = stepH(dir);
       if (h2 < topOf(dir)) edgeBox(group, m.wall, edgeFrame(c, dir), -CS / 2, CS / 2, h2, topOf(dir), 0, WALL_T, aoW);
