@@ -6,16 +6,16 @@ declare(strict_types=1);
  *
  * - チャンク 68m 四方（PL_C）。チャンク (cx, cz) は x ∈ [cx·C − C/2, cx·C + C/2)、z も同じ（セル (0,0) が中央付近）
  * - チャンク (0,0)：高い壁（西・北・南は完全に閉じ、東の壁の 1 か所だけ扉 [E]）で囲んだ明るい独立家屋の通り。
- *   同じ形の家 12 軒（隙間をあけて独立、中は Level 0 風の黄色いロビー）、道路の真ん中の深い谷底（落下でワープ）、
- *   エレベーターのかご（セル (0,-1)。areas.php の共通のかご）
- * - それ以外：シード (cx, cz, seed) だけで決まる起伏のある草原。地形・道路・柵はすべて世界座標の関数なので、隣のチャンクと必ず繋がる
- *   - 地形：4.25m 格子（PL_Q）の頂点の高さ。道路の帯は横断方向に水平
- *   - 道路：柵や丘と無関係な、x 一定（南北）・z 一定（東西）の直線。区間ごとに有無が決まり、分岐（T 字）・十字路・行き止まりができる
+ *   同じ形の家 12 軒（隙間をあけて独立、中は Level 0 風の黄色いロビー。平野に来たプレイヤーはこの家の中で目を覚ます）、
+ *   エレベーターのかご（セル (0,-1)。areas.php の共通のかご）。壁と扉は「青空」（three_world.js の skywall：見る向きの空をそのまま映す）
+ * - それ以外：シード (cx, cz, seed) だけで決まる平らな草原（起伏・谷は無い。地面は y = 0）。道路・柵はすべて世界座標の関数なので、隣のチャンクと必ず繋がる
+ *   - 地面：4.25m 格子（PL_Q）の区画ごとに草／道路／縦穴（抜け）の種類だけを持つ
+ *   - 道路：柵と無関係な、x 一定（南北）・z 一定（東西）の直線。区間ごとに有無が決まり、分岐（T 字）・十字路・行き止まりができる
  *   - 柵：回転した格子の点を結ぶ、ピンと張った白い直線の柵（辺ごとに有無。閉じた区画にならないよう一部の辺だけ）。
  *     切れ目・道路との交差・通り抜け家（柵をまたぐ 2 階建て）で途切れる
- *   - 通り抜け家（柵の辺の中央付近、疎ら）・丘の独立家屋・給水塔／ぽつんと立つエレベーター（丘の上）・縦穴（草原・アスファルト）
+ *   - 通り抜け家（柵の辺の中央付近、疎ら）・草原の独立家屋・給水塔／ぽつんと立つエレベーター・縦穴（草原・アスファルト）
  * - 屋外なので 7 API の画像（絵画・額縁・本）は一切置かない
- * 単位は cm。地形の高さは格子の頂点の値を三角形 (00,01,11)／(00,11,10) で補間する（クライアントと同じ）
+ * 単位は cm。地面の高さはどこでも 0（縦穴の区画だけ抜ける）
  */
 
 const PL_C = 6800;
@@ -49,40 +49,6 @@ function pl_f(int $seed, int $a, int $b, int $salt): float
 function pl_fdiv(int $a, int $b): int
 {
     return (int)floor($a / $b);
-}
-
-function pl_noise(int $seed, float $x, float $z, float $s, int $salt): float
-{
-    $fx = $x / $s;
-    $fz = $z / $s;
-    $ix = (int)floor($fx);
-    $iz = (int)floor($fz);
-    $tx = $fx - $ix;
-    $tz = $fz - $iz;
-    $tx = $tx * $tx * (3 - 2 * $tx);
-    $tz = $tz * $tz * (3 - 2 * $tz);
-    $a = pl_f($seed, $ix, $iz, $salt);
-    $b = pl_f($seed, $ix + 1, $iz, $salt);
-    $c = pl_f($seed, $ix, $iz + 1, $salt);
-    $d = pl_f($seed, $ix + 1, $iz + 1, $salt);
-    $u = $a + ($b - $a) * $tx;
-    $v = $c + ($d - $c) * $tx;
-    return $u + ($v - $u) * $tz;
-}
-
-/** 道路で平らにする前の地形の高さ。壁で囲んだ通り（チャンク (0,0)）のまわりは平らで、離れるほど丘になる */
-function pl_raw(int $seed, float $x, float $z): float
-{
-    $d = max(abs($x), abs($z)) - PL_HALF;
-    if ($d <= 0) {
-        return 0.0;
-    }
-    $k = min(1.0, $d / 5200);
-    $k = $k * $k * (3 - 2 * $k);
-    $h = (pl_noise($seed, $x, $z, 30000, 1) - 0.5) * 2800
-       + (pl_noise($seed, $x, $z, 9600, 2) - 0.5) * 1000
-       + (pl_noise($seed, $x, $z, 3300, 3) - 0.5) * 160;
-    return $h * $k;
 }
 
 // ---- 道路（x 一定の南北の道・z 一定の東西の道。帯の端は格子の頂点に揃う） ----
@@ -163,46 +129,10 @@ function pl_on_road(int $seed, float $x, float $z, float $pad = 0): bool
     return false;
 }
 
-/** 格子の頂点の高さ（道の帯は横断方向に水平、十字路は 1 つの高さ） */
-function pl_vh(int $seed, int $x, int $z): int
-{
-    static $memo = [];
-    $key = "$seed:$x:$z";
-    if (isset($memo[$key])) {
-        return $memo[$key];
-    }
-    if (count($memo) > 60000) {
-        $memo = [];
-    }
-    $vr = pl_vroad_at($seed, $x, $z, true);
-    $hr = pl_hroad_at($seed, $x, $z, true);
-    if ($vr !== null && $hr !== null) {
-        $h = pl_raw($seed, $vr, $hr);
-    } elseif ($vr !== null) {
-        $h = pl_raw($seed, $vr, $z);
-    } elseif ($hr !== null) {
-        $h = pl_raw($seed, $x, $hr);
-    } else {
-        $h = pl_raw($seed, $x, $z);
-    }
-    return $memo[$key] = (int)round($h);
-}
-
-/** 地面の高さ（格子の三角形補間。クライアントの plainGround と同じ） */
+/** 地面の高さ：平野は起伏・谷の無い平らな地面（どこでも 0。縦穴の区画は holes で抜く） */
 function pl_ground(int $seed, float $x, float $z): float
 {
-    if (max(abs($x), abs($z)) < PL_HALF) {
-        return 0.0;
-    }
-    $gx = (int)floor($x / PL_Q);
-    $gz = (int)floor($z / PL_Q);
-    $tx = $x / PL_Q - $gx;
-    $tz = $z / PL_Q - $gz;
-    $h00 = pl_vh($seed, $gx * PL_Q, $gz * PL_Q);
-    $h10 = pl_vh($seed, ($gx + 1) * PL_Q, $gz * PL_Q);
-    $h01 = pl_vh($seed, $gx * PL_Q, ($gz + 1) * PL_Q);
-    $h11 = pl_vh($seed, ($gx + 1) * PL_Q, ($gz + 1) * PL_Q);
-    return $tx >= $tz ? $h00 + ($h10 - $h00) * $tx + ($h11 - $h10) * $tz : $h00 + ($h11 - $h01) * $tx + ($h01 - $h00) * $tz;
+    return 0.0;
 }
 
 // ---- 柵：回転した格子の点を結ぶ直線 ----
@@ -616,7 +546,7 @@ function pl_through_house(int $seed, int $id, float $drop, string $tr, array &$p
     return $B->data();
 }
 
-/** 丘の独立家屋（閉じた平屋。当たりは外形 1 つ） */
+/** 草原の独立家屋（閉じた平屋。当たりは外形 1 つ） */
 function pl_closed_house(float $drop, int $id): array
 {
     $B = new PlBuild();
@@ -637,7 +567,7 @@ function pl_closed_house(float $drop, int $id): array
     return $B->data();
 }
 
-/** 丘の上の給水塔（遠くから見える目印）。足元の点検口 [E] → 別エリア */
+/** 草原の給水塔（遠くから見える目印）。足元の点検口 [E] → 別エリア */
 function pl_tower(array &$pi, array $c, float $g): array
 {
     $B = new PlBuild();
@@ -672,7 +602,7 @@ function pl_tower(array &$pi, array $c, float $g): array
     return $B->data();
 }
 
-/** 丘の上にぽつんと立つエレベーター（▲ だけ） */
+/** 草原にぽつんと立つエレベーター（▲ だけ） */
 function pl_lift(array &$pi, array $c, float $g): array
 {
     $B = new PlBuild();
@@ -702,13 +632,7 @@ function pl_chunk(int $seed, int $cx, int $cz): array
     $x0 = $cx * PL_C - PL_HALF;
     $z0 = $cz * PL_C - PL_HALF;
     $rect = [$x0, $z0, $x0 + PL_C, $z0 + PL_C];
-    // 地形（外周 1 つ分の輪も：法線をチャンクの境目でそろえる）
-    $h = [];
-    for ($iz = -1; $iz <= PL_N + 1; $iz++) {
-        for ($ix = -1; $ix <= PL_N + 1; $ix++) {
-            $h[] = pl_vh($seed, $x0 + $ix * PL_Q, $z0 + $iz * PL_Q);
-        }
-    }
+    // 地面の区画の種類（g 草・r 道路・h 縦穴）。高さは持たない（平ら）
     $qt = '';
     for ($iz = 0; $iz < PL_N; $iz++) {
         for ($ix = 0; $ix < PL_N; $ix++) {
@@ -817,7 +741,7 @@ function pl_chunk(int $seed, int $cx, int $cz): array
             $cover[] = pl_cover($H['c'], $H['ry'], 450, 550, $F + 860);
         }
     }
-    // 丘の上の目印・縦穴・独立家屋（チャンクごとの乱数）
+    // 草原の目印・縦穴・独立家屋（チャンクごとの乱数）
     $rnd = function (int $k) use ($seed, $cx, $cz): float {
         return pl_f($seed, $cx * 131 + $k, $cz, 70);
     };
@@ -878,39 +802,34 @@ function pl_chunk(int $seed, int $cx, int $cz): array
             $qt[$iz * PL_N + $ix] = 'h';
             $qx0 = $x0 + $ix * PL_Q;
             $qz0 = $z0 + $iz * PL_Q;
-            $hh = [$h[($iz + 1) * (PL_N + 3) + $ix + 1], $h[($iz + 1) * (PL_N + 3) + $ix + 2], $h[($iz + 2) * (PL_N + 3) + $ix + 1], $h[($iz + 2) * (PL_N + 3) + $ix + 2]];
-            $shafts[] = [$qx0, $qz0, $qx0 + PL_Q, $qz0 + PL_Q, ...$hh];
+            $shafts[] = [$qx0, $qz0, $qx0 + PL_Q, $qz0 + PL_Q, 0, 0, 0, 0];   // 縁の高さ（4 隅）は平らな地面の 0
             $holes[] = [$qx0, $qz0, $qx0 + PL_Q, $qz0 + PL_Q];
-            $hw[] = [$qx0 - 40, -9000, $qz0 - 40, $qx0 + PL_Q + 40, (int)(min($hh) - 650), $qz0 + PL_Q + 40];
+            $hw[] = [$qx0 - 40, -9000, $qz0 - 40, $qx0 + PL_Q + 40, -650, $qz0 + PL_Q + 40];
             $occ[] = [$c, 400];
             $stats['shaft']++;
             continue;
         }
-        // 丘の上：チャンクの中でいちばん高い空いた頂点
-        $best = null;
+        // 平らな草原のどこか：空いた格子の頂点からチャンクごとの乱数で 1 つ
+        $cands = [];
         for ($iz = 2; $iz <= PL_N - 2; $iz++) {
             for ($ix = 2; $ix <= PL_N - 2; $ix++) {
-                $g = $h[($iz + 1) * (PL_N + 3) + $ix + 1];
-                if ($best && $g <= $best[1]) {
-                    continue;
-                }
                 $c = [$x0 + $ix * PL_Q, $z0 + $iz * PL_Q];
                 if ($clear($c, $kind === 'tower' ? 380 : 260, 300)) {
-                    $best = [$c, $g];
+                    $cands[] = $c;
                 }
             }
         }
-        if (!$best) {
+        if (!$cands) {
             continue;
         }
-        [$c, $g] = $best;
-        $g = min(pl_ground($seed, $c[0] - 150, $c[1] - 150), pl_ground($seed, $c[0] + 150, $c[1] + 150), pl_ground($seed, $c[0] + 150, $c[1] - 150), pl_ground($seed, $c[0] - 150, $c[1] + 150), $g);
+        $c = $cands[min(count($cands) - 1, (int)($rnd(900 + $k) * count($cands)))];
+        $g = 0.0;
         $data = $kind === 'tower' ? pl_tower($pi, $c, $g) : pl_lift($pi, $c, $g);
         $items[] = ['t' => $kind, 'o' => [round($c[0], 1), round($g, 1), round($c[1], 1)], 'ry' => 0] + $data;
         $occ[] = [$c, $kind === 'tower' ? 380 : 260];
         $stats[$kind]++;
     }
-    // 丘の斜面の独立家屋（閉じた平屋）
+    // 草原の独立家屋（閉じた平屋）
     $nH = $rnd(3) < 0.45 ? 0 : ($rnd(3) < 0.85 ? 1 : 2);
     for ($k = 0, $tries = 0; $k < $nH && $tries < 14; $tries++) {
         $c = [$x0 + 800 + $rnd(80 + $tries) * (PL_C - 1600), $z0 + 800 + $rnd(81 + $tries * 2) * (PL_C - 1600)];
@@ -934,7 +853,7 @@ function pl_chunk(int $seed, int $cx, int $cz): array
     $stats['fenceM'] = round($stats['fenceM']);
     return [
         'cx' => $cx, 'cz' => $cz, 'x0' => $x0, 'z0' => $z0, 'q' => PL_Q, 'n' => PL_N, 'flat' => false,
-        'h' => $h, 'qt' => $qt, 'roads' => $roads, 'fences' => $fences, 'items' => $items,
+        'qt' => $qt, 'roads' => $roads, 'fences' => $fences, 'items' => $items,
         'shafts' => $shafts, 'holes' => $holes, 'hw' => $hw, 'pi' => $pi, 'cover' => $cover, 'stats' => $stats,
     ];
 }
@@ -1036,27 +955,24 @@ function pl_street(int $seed): array
     $items = [];
     $S = new PlBuild();
     $Hf = PL_HALF;
-    // 高い壁（西・北・南は閉じる、東は扉 1 か所）
-    $S->box('wallc', -$Hf - 60, -200, -$Hf - 60, -$Hf, PL_WALL_H, $Hf + 60);
-    $S->box('wallc', -$Hf, -200, -$Hf - 60, $Hf + 60, PL_WALL_H, -$Hf);
-    $S->box('wallc', -$Hf, -200, $Hf, $Hf + 60, PL_WALL_H, $Hf + 60);
-    $S->box('wallc', $Hf, -200, -$Hf, $Hf + 60, PL_WALL_H, PL_GATE[1] - 40);
-    $S->box('wallc', $Hf, -200, PL_GATE[2] + 40, $Hf + 60, PL_WALL_H, $Hf);
-    $S->box('wallc', $Hf, 300, PL_GATE[1] - 40, $Hf + 60, PL_WALL_H, PL_GATE[2] + 40);
-    $S->box('gateframe', $Hf - 6, 0, PL_GATE[1] - 40, $Hf + 66, 300, PL_GATE[1]);
-    $S->box('gateframe', $Hf - 6, 0, PL_GATE[2], $Hf + 66, 300, PL_GATE[2] + 40);
-    $S->box('gateframe', $Hf - 6, 262, PL_GATE[1], $Hf + 66, 300, PL_GATE[2]);
-    // 壁の笠木
-    $S->box('trim', -$Hf - 70, PL_WALL_H, -$Hf - 70, $Hf + 70, PL_WALL_H + 14, -$Hf + 10, 0);
-    $S->box('trim', -$Hf - 70, PL_WALL_H, $Hf - 10, $Hf + 70, PL_WALL_H + 14, $Hf + 70, 0);
-    $S->box('trim', -$Hf - 70, PL_WALL_H, -$Hf, -$Hf + 10, PL_WALL_H + 14, $Hf, 0);
-    $S->box('trim', $Hf - 10, PL_WALL_H, -$Hf, $Hf + 70, PL_WALL_H + 14, $Hf, 0);
-    // 地面：道路（z 0..850）・歩道・芝生。谷底（x 900..2700, z 275..575）と、かご（x 0..340, z −340..0）は抜く
-    $canyon = [900, 275, 2700, 575];
+    // 高い壁（西・北・南は閉じる、東は扉 1 か所）。壁・扉の枠・笠木は青空（skywall：見る向きの空をそのまま映し、境界が空に溶ける）
+    $S->box('skywall', -$Hf - 60, -200, -$Hf - 60, -$Hf, PL_WALL_H, $Hf + 60);
+    $S->box('skywall', -$Hf, -200, -$Hf - 60, $Hf + 60, PL_WALL_H, -$Hf);
+    $S->box('skywall', -$Hf, -200, $Hf, $Hf + 60, PL_WALL_H, $Hf + 60);
+    $S->box('skywall', $Hf, -200, -$Hf, $Hf + 60, PL_WALL_H, PL_GATE[1] - 40);
+    $S->box('skywall', $Hf, -200, PL_GATE[2] + 40, $Hf + 60, PL_WALL_H, $Hf);
+    $S->box('skywall', $Hf, 300, PL_GATE[1] - 40, $Hf + 60, PL_WALL_H, PL_GATE[2] + 40);
+    $S->box('skywall', $Hf - 6, 0, PL_GATE[1] - 40, $Hf + 66, 300, PL_GATE[1]);
+    $S->box('skywall', $Hf - 6, 0, PL_GATE[2], $Hf + 66, 300, PL_GATE[2] + 40);
+    $S->box('skywall', $Hf - 6, 262, PL_GATE[1], $Hf + 66, 300, PL_GATE[2]);
+    // 壁の笠木（これも青空）
+    $S->box('skywall', -$Hf - 70, PL_WALL_H, -$Hf - 70, $Hf + 70, PL_WALL_H + 14, -$Hf + 10, 0);
+    $S->box('skywall', -$Hf - 70, PL_WALL_H, $Hf - 10, $Hf + 70, PL_WALL_H + 14, $Hf + 70, 0);
+    $S->box('skywall', -$Hf - 70, PL_WALL_H, -$Hf, -$Hf + 10, PL_WALL_H + 14, $Hf, 0);
+    $S->box('skywall', $Hf - 10, PL_WALL_H, -$Hf, $Hf + 70, PL_WALL_H + 14, $Hf, 0);
+    // 地面：道路（z 0..850）・歩道・芝生。かご（x 0..340, z −340..0）だけ抜く（谷は無い。どこも平ら）
     $cab = [0, -340, 340, 0];
-    foreach (pl_rect_minus([-$Hf, 0, $Hf, 850], [$canyon]) as $r) {
-        $S->box('asph', $r[0], -30, $r[1], $r[2], 0, $r[3], 0);
-    }
+    $S->box('asph', -$Hf, -30, 0, $Hf, 0, 850, 0);
     foreach (pl_rect_minus([-$Hf, -200, $Hf, 0], [$cab]) as $r) {
         $S->box('curb', $r[0], -30, $r[1], $r[2], 12, $r[3]);
     }
@@ -1066,21 +982,13 @@ function pl_street(int $seed): array
             $S->box('lawn', $r[0], -30, $r[1], $r[2], 0, $r[3], 0);
         }
     }
-    // 道路の白線（谷底の手前で途切れる）
-    foreach ([[-$Hf + 100, 880], [2720, $Hf]] as [$a, $b]) {
-        for ($x = $a; $x < $b; $x += 800) {
-            $S->box('paint', $x, 0, 418, min($b, $x + 450), 1, 432, 0);
-        }
+    // 道路の白線（中央の破線と両端の実線）
+    for ($x = -$Hf + 100; $x < $Hf; $x += 800) {
+        $S->box('paint', $x, 0, 418, min($Hf, $x + 450), 1, 432, 0);
     }
     foreach ([30, 820] as $z) {
         $S->box('paint', -$Hf, 0, $z - 6, $Hf, 1, $z + 6, 0);
     }
-    // 谷底：道路の真ん中に口を開けた深い裂け目（壁は暗い岩肌、底は見えない）
-    $S->box('rock', $canyon[0], -4000, $canyon[1], $canyon[2], 0, $canyon[1] + 12, 0);
-    $S->box('rock', $canyon[0], -4000, $canyon[3] - 12, $canyon[2], 0, $canyon[3], 0);
-    $S->box('rock', $canyon[0], -4000, $canyon[1], $canyon[0] + 12, 0, $canyon[3], 0);
-    $S->box('rock', $canyon[2] - 12, -4000, $canyon[1], $canyon[2], 0, $canyon[3], 0);
-    $S->box('black', $canyon[0], -4020, $canyon[1], $canyon[2], -4000, $canyon[3], 0);
     // 電柱（明かりは点けない）
     foreach ([-2900, -1300, 1300, 2900] as $x) {
         $S->box('pole', $x - 14, 0, -130, $x + 14, 900, -102);
@@ -1099,11 +1007,11 @@ function pl_street(int $seed): array
     return [
         'cx' => 0, 'cz' => 0, 'x0' => -$Hf, 'z0' => -$Hf, 'q' => PL_Q, 'n' => PL_N, 'flat' => true,
         'h' => [], 'qt' => '', 'roads' => [], 'fences' => [], 'items' => $items, 'shafts' => [],
-        'holes' => [$canyon], 'hw' => [[$canyon[0] - 20, -9000, $canyon[1] - 20, $canyon[2] + 20, -1400, $canyon[3] + 20]],
+        'holes' => [], 'hw' => [],
         'pi' => [['p' => [PL_GATE[0] - 70, 120, 425], 'kind' => 'plain_gate', 'label' => '[E] 扉を開ける']],
         'gate' => ['x' => PL_GATE[0], 'z0' => PL_GATE[1], 'z1' => PL_GATE[2], 'h' => 262, 'b' => [PL_GATE[0] - 4, 0, PL_GATE[1], PL_GATE[0] + 60, 262, PL_GATE[2]]],
         'cover' => $cover,
-        'stats' => ['through' => 0, 'house' => 12, 'tower' => 0, 'lift' => 0, 'shaft' => 0, 'door' => 0, 'down' => 0, 'transit' => 2, 'fenceM' => 0],
+        'stats' => ['through' => 0, 'house' => 12, 'tower' => 0, 'lift' => 0, 'shaft' => 0, 'door' => 0, 'down' => 0, 'transit' => 1, 'fenceM' => 0],
     ];
 }
 

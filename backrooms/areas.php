@@ -38,6 +38,7 @@ const AREA_INFO = [
 ];
 const AR_OX = 12;   // セル (0,0) が区画 (0,0) の lx=12, lz=12 になるようにずらす
 const AR_OZ = 12;
+const LIB_EXIT_MIN = 8;   // 図書館の異質な本棚（出口）は開始地点からこのマス数（チェビシェフ距離）以上奥だけ
 
 function area_is_cab(int $gx, int $gz): bool
 {
@@ -363,6 +364,10 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                 } elseif ($gx === 0 && $gz === 2) {
                     $props[] = 'own_log';
                     $interact = ['kind' => 'ownlog', 'label' => '[E] 机の上の記録本を開く'];
+                } elseif ($dead && $first && $anyWall && max(abs($gx), abs($gz)) >= LIB_EXIT_MIN) {
+                    // 行き止まりの小部屋の奥：異質な本棚（[E] で開くと奥の暗闇へ → 別エリア。捕まる以外の自発的な出口）
+                    $props[] = 'odd_shelf';
+                    $interact = ['kind' => 'library_exit', 'label' => '[E] 異質な本棚を調べる'];
                 } elseif ($dead) {
                     // 行き止まりの小部屋：棚と額縁だけ
                     if ($anyWall) {

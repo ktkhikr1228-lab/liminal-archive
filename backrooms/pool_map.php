@@ -269,7 +269,7 @@ function pool_try(int $seed, int $try, bool $force = false): ?array
         $dir = $dirTo($cp[$i], $cp[$i + 1]);
         $link($cp[$i][0], $cp[$i][1], $dir);
         if ($i % 3 === 1) {
-            $C[$cp[$i][0] . ',' . $cp[$i][1]]['edges'][$dir] = 'arch_low';   // 低いアーチをくぐる
+            $C[$cp[$i][0] . ',' . $cp[$i][1]]['edges'][$dir] = 'arch_low';   // アーチをくぐる（幅 2.0m・頂部 2.8m。描画は three_world.js の arch_low）
         }
     }
     $link($cp[0][0], $cp[0][1] + 1, 'N');               // 起点の部屋 → 水路

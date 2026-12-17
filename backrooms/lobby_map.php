@@ -20,6 +20,7 @@ declare(strict_types=1);
 
 const LB_N = 48;
 const LB_OZ = 41;            // 地下倉庫（gz 0..4）がマップの z 41..45
+const LB_ELV_MIN = 20;       // エレベーターホール（かご・張り出しを含む）とスタート地点（スイッチの前のセル (ox, oz−1)）の最小距離（チェビシェフ距離、マス）
 
 /** 乱数（xorshift32。シードと試行番号ごと） */
 function lb_rng(int $seed, int $try): Closure
@@ -233,12 +234,18 @@ function lb_try(int $seed, int $try): ?array
             $atr = $addRoom($ax, $az, $aw, $ah, 'atrium', null, 'atrium', 2);
         }
     }
-    // ELV ▲1F：北端のセルの真北を 1×1 のかごにする（かごの東・西・北は躯体）
+    // ELV ▲1F：北端のセルの真北を 1×1 のかごにする（かごの東・西・北は躯体）。
+    // スタート地点の近くには置かない：ホールの外接矩形（かご z−1・南の張り出し z+5 まで）がスタートから LB_ELV_MIN マス以上
     $elv = null;
+    $farFromStart = function (int $x0, int $z0, int $x1, int $z1) use ($ox, $oz): bool {
+        $dx = max(0, $x0 - $ox, $ox - $x1);
+        $dz = max(0, $z0 - ($oz - 1), ($oz - 1) - $z1);
+        return max($dx, $dz) >= LB_ELV_MIN;
+    };
     for ($k = 0; $k < 100 && !$elv; $k++) {
         $ex = 34 + $rnd(6);
         $ez = 4 + $rnd(7);
-        if ($canPlace($ex, $ez - 1, 5, 5)) {
+        if ($canPlace($ex, $ez - 1, 5, 5) && $farFromStart($ex, $ez - 1, $ex + 4, $ez + 5)) {
             $ext = $canPlace($ex + 2, $ez + 4, 3, 2, 2) ? [$ex + 2, $ez + 3, 3, 3] : null;
             $elv = $addRoom($ex, $ez, 5, 4, 'room', $ext, 'elv', 2);
         }

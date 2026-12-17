@@ -4,14 +4,42 @@
 - 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）
 - GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
 - Level 0 は docs/stage_map_v5 の 48×48 有限マップ（`backrooms/lobby_map.php`。Solid-First＋重み付き A* の細廊下。地下倉庫 → 鉄扉 → 4×5 の開始部屋 → 案内テープのロング廊下、高天井の吹き抜け・柱の大広間・低天井の小部屋と白いベッド・スケール崩壊廊下・2 階建ての棟・ELV ▲1F）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
-- エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などでランダムな別エリアへ
+- エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などで別エリアへ。行き先は未訪問のエリアだけから抽選（`pickArea`。1 ゲームで同じエリアは二度出ない）
 - 終わり方は 2 つ：全 6 層を訪れたあとの次の遷移で `endRun("archived")`（巨大な開いた本へ落ち、本が閉じる）、ESC の「探索を終える」で `endRun("manual")`。どちらも `sendLog("lost")` で観測記録の棚に残り、スタンプは「収蔵済」
-- 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる
+- 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる。開始から 8 マス以上奥の行き止まりの小部屋に「異質な本棚」（`odd_shelf`、[E] で開いて別エリアへ）
+- 導入ムービーの最後に照明のスイッチは自動で押される（[E] の案内なし）。開始時の場所・階の表示（旧 `.op-time`）は出さない。視線の上下は ±78°（`PITCH_MAX`）
+- 融合体（`app.js` の `updateEntity`）：照明が点いて／エリアに着いて 5 秒（`ENTITY_SPAWN_MS`）で 6 マス以上離れた場所に出る。壁・家具の当たりありで通路を徘徊し、視認（見通し＋前方 ±75°、2.2m 以内は全方向）したときだけ追跡、見失って 3.5 秒で徘徊へ。モーションは AI が Idle / Walk / Attack を指定
+- 平野は起伏・谷の無い平らな草原（地面は y = 0）。到着は必ず通りの家（12 軒のどれか）の 1F の中。壁で囲んだ通りの壁・扉は青空（`skywall`）
 - プレイ中は HUD なし（中央の点と [E] の案内だけ）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
-### 2026-12-17 全 6 層踏破のエンディング（開いた本へ落ち、本が閉じて無限図書館に保管される）
+### 2026-12-18 遷移の重複禁止・融合体 AI の改修・視線の範囲・スイッチ自動・開始表示の削除・Level 0 のエレベーター距離・プールのアーチ・図書館の出口・平野の平坦化と青空の壁
+- 取り込み：`4b8c778`（リグ付き `entity_amalgamation.glb`・`AnimationMixer`・`hospital_map.php`）。`hospital_map.php` は変更なし。ミニゲーム（`arcade/`）は触っていない
+- **遷移の重複禁止**（`app.js` `pickArea`）：`AREAS.filter((a) => !obs.areas.has(a))` から抽選（空なら今のエリア以外。通常は `allVisited()` で先にエンディングへ分岐）
+- **融合体 AI**（`app.js`）：壁抜けの直線ホーミングを廃止。`entFree`（`canStand(x, z, 0)`、平野は通りの箱を `spherePush`/`obbPush` で判定）で x・z を別々に動かして壁沿いに滑る。
+  徘徊はマスの中心から隣のマスへ（来た方向へは行き止まりのときだけ戻る、14% で 0.7〜2 秒立ち止まる）。視認で追跡（マスの幅優先探索 `entPath`、最大 700 マス・0.35 秒ごとに引き直し）、見失ったら最後に見た場所へ（330）、
+  見失って `ENTITY_GIVEUP_MS`（3.5 秒）で徘徊へ。0.8 秒ほぼ動けなければ経路を選び直す。AI の時計は dt の積算（一時停止中は止まる）。`ENTITY_SPAWN_MS` 45000 → 5000
+- **モーション連携**（`three_world.js` `setEntity(visible, x, z, animHint, heading, rate)`）：AI の `anim`（立ち止まり Idle・移動 Walk・2.6m 以内で視認中 Attack）を優先、向きは進行方向へ 1 フレーム最大 0.2rad、Walk は追跡中 最大 2.2 倍速。
+  捕まった瞬間は目の前 1.5m に Attack のまま暗転し、次のエリアで消える。イントロの覗きは従来どおり（ヒントなし → 速度から自動、カメラの方を向く）
+- **視線**：`camPitch` のクランプ ±36° → ±78°（`PITCH_MAX`）
+- **スイッチ自動**：`MOVIE_END` で `pressLightSwitch` → `handControl`。セル (0,-1) の `interact` は常に null
+- **開始表示の削除**（`index.php`）：`.op-time`「閉店後のスーパー 1F バックヤード 23:41」を削除（`style.css` の `.op-time` 規則は未使用で残置）
+- **Level 0 のエレベーター**（`lobby_map.php`）：`LB_ELV_MIN = 20`。ELV ホールの外接矩形（かご〜南の張り出し）がスタート（スイッチ前のセル）からチェビシェフ 20 マス以上の候補だけ置く。
+  既存の配置は 20 シードとも 31〜36 マスで条件を満たしていたため、生成結果は変わらない（乱数の消費順も同じ）
+- **プールのアーチ**（`three_world.js` の `arch_low`）：幅 1.6m・頂部 2.05m（肩 1.25m）→ 幅 2.0m・頂部 2.8m（天井が低ければ天井の 12cm 下）・肩 1.8m
+- **図書館の出口**（`areas.php`・`three_world.js`・`app.js`）：行き止まりの小部屋の最初のマス（壁あり、開始から `LIB_EXIT_MIN` = 8 マス以上）に `odd_shelf`（`[E] 異質な本棚を調べる`）。
+  黒い枠に題の無い暗紅の背表紙、縁から赤い光。[E] で手前へ開き（`openSecretShelf`、1.1 秒）、奥の暗闇へ遷移 `door`。49×49 マスに 26〜46 個（8 シード）、最寄りは 8〜9 マス
+- **平野**（`plain_map.php`・`three_world.js`・`app.js`）：`pl_noise`・`pl_raw`・`pl_vh`・`plainTerrain`・地形の高さ配列 `h` を削除し、`pl_ground` は 0。通りの谷（x 900..2700）と岩肌・落下ワープを削除。
+  地面は `plainGroundMesh`（平らな草／道路、縦穴だけ抜く）。給水塔・エレベーターは「いちばん高い頂点」でなく空いた頂点からチャンクの乱数で選ぶ。
+  到着（落下・捕獲・扉・エレベーター）はすべて `plainHouseSpawn`：通りの家 12 軒のどれかの玄関側の部屋（局所 z −200）で玄関を向く（エレベーターはまばたきで入れ替え）。
+  通りの壁・笠木・扉の枠・扉の板は `skywall`（`plainSkyMat` と同じ uniforms の ShaderMaterial。視線の向きの空を塗り、地平より下は上下を折り返す）
+- 青空文庫（`api_book.php`）：変更なし。本番 15 回・ローカル 5 回とも `kind: aozora` で毎回別の作品・断片（目録 17344 作品）。`app.js` の `openBook` も `?t=` 付きで毎回取得しており、固定になる原因は見つからなかった（観測記録の棚・閲覧台は別の本で、記録が無いと同じサンプルが出る）
+- 検証用：`__liminal.entityStep(dt, n)`（AI だけを進める）・`entWalkable`、`world.entityInfo()` に `anim`・`clips`・`rotY`、`world.secretShelfInfo()`
+- 実測（headless・swiftshader）：スタート画面に `.op-time` なし。クリック → 13.2 秒で操作が渡り、その間 [E] の案内 0 件・スイッチのセルの interact null。視線 +78／−78。出現は操作が渡ってから 5.9 秒（3.5fps）・7 マス先。
+  徘徊 60 秒（`entityStep` 1/30×1800）：lobby 11／4242・library・pool・hospital・parking・plain で 86〜97m、通ったマス 14〜27、壁越え 0・立てない位置 0。視認 → 追跡 → 2.26m で Attack → 捕獲 → 暗転中 Attack 表示 → 目覚め後は非表示。
+  見失い → 3.5 秒で徘徊（0.5 秒刻み Cs×7 → R）。1 ゲーム：11「lobby → plain → hospital → library → pool → parking → 収蔵」、777「lobby → library → parking → hospital → plain → pool → 収蔵」、重複 0。
+  平野：到着 (−2750, 1550) 家の中（indoor 1）、地面 0（チャンク (±2) の柵・置き物の高さ 0、家の床 +20）、通りの壁・扉は空と一体、扉の外は平らな草原。図書館：(2,−9) の本棚の前で `[E] 異質な本棚を調べる` → pool へ。プールのアーチを歩いて通れる。コンソールエラー 0
 - **発火**（app.js）：訪れたエリアは従来の `obs.areas`（開始の lobby を含む）。`allVisited()` が真のとき、`startTransition`（床の穴・縦穴・排水口・捕獲・屋上／平野のエレベーター・鋼鉄の扉）と `startRide`（ロビーのエレベーター。かごに入って ▲ を押した時点）の入口で別エリアを作らず `endRun("archived")` へ。ESC の「探索を終える」は `endRun("manual")`（以前は click の Event がそのまま引数に入っていた）
 - **演出**（index.php の `#book-fall`・style.css の `.bf-*`、CSS 3D）：暗転して本が下から迫る（`bfFall` 0.95 秒、着地で `playThud`）→ 生成りの見開きに観測記録（`logText` を左右に分けて）→ 左右のページが背表紙へ向かって 89.5° 起き上がり、深緑の表紙が合わさる（1.4 秒）→ 閉じた瞬間に「バサッ＋ドン」（`playBookShut`、master 経由で音量設定・0 でミュートに従う）→ 0.6 秒の暗闇 → 終了画面。manual は落下なしで開いた本が現れて閉じる。視点は少し右上から（`perspective-origin: 62% 18%`・本を `rotateX(20deg)`）、真上からだと閉じるページが線にしか見えないため。`.bf-book` に filter を掛けると preserve-3d が平らになるので、暗くするのはページの面（`.bf-face`）だけ
 - **終了画面**：archived「一冊として保管された」／manual「記録は閉じられた」、スタンプ「収蔵済」（`data-kind="archived"` の藍色）、観測記録と「もう一度、地下倉庫へ」。低い画面でカードが切れないよう `max-height: 94vh` でスクロール

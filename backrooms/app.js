@@ -64,17 +64,22 @@ import { createWorld, STAIR } from "./three_world.js";
   let playStartedAt = 0;      // 敵の出現タイマーの起点（Level 0 の照明が点いた時刻・エリアに着いた時刻）
   let levelPowered = false;   // Level 0 の照明のスイッチが入ったか（別エリアに着いた時点でも true）
 
-  // ---- エンティティ（融合体）：見えたら追う（歩き 500 より少し速く、走り 780 より遅い） ----
-  const entity = { active: false, x: 0, z: 0, chasing: false, lastSeen: null, lostAt: 0 };
-  const ENTITY_SPAWN_MS = 45000;
+  // ---- エンティティ（融合体）：壁の当たりありで通路を徘徊し、見えたときだけ追う（歩き 500 より少し速く、走り 780 より遅い） ----
+  // goal：徘徊で向かっている隣のマス / from：直前にいたマス（引き返しにくくする）/ path：追跡・捜索の経路（マスの列）
+  // heading：体の向き（rad。three_world の rotation.y と同じ atan2(dx, dz)）/ anim：Idle・Walk・Attack
+  const entity = { active: false, x: 0, z: 0, chasing: false, lastSeen: null, lostAt: 0,
+    goal: null, cur: null, from: null, path: null, pathAt: 0, waitUntil: 0, stuckT: 0, heading: 0, anim: "Idle", clock: 0 };
+  const ENTITY_SPAWN_MS = 5000;
   const ENTITY_SPAWN_CELLS = 6;
   const ENTITY_SPEED_CHASE = 545;
   const ENTITY_SPEED_ROAM = 170;
   const ENTITY_SPEED_SEARCH = 330;
   const ENTITY_GIVEUP_MS = 3500;
   const ENTITY_DETECT = 700;
+  const ENTITY_FOV = 1.31;           // 視認できる前方の半角（rad、約 75°）。2.2m 以内と追跡中は向きに関係なく気づく
 
   const INTERACT_RANGE = 120;
+  const PITCH_MAX = 78;              // 視線の上下（°）。真上・真下の手前まで見上げ・見下ろしできる
   const VENDING_MAX_CANS = 2;
   const vendingDispensed = new Map();
 
@@ -122,8 +127,8 @@ import { createWorld, STAIR } from "./three_world.js";
     if (!c || c.area !== "lobby") return c;
     if (c.gx === 0 && c.gz === -1) {
       c.lightSwitch = "S";
-      // スイッチ前は [E] で押せる（押すと Level 0 の蛍光灯が一斉に点く）
-      c.interact = levelPowered ? null : { kind: "light_switch", label: "[E] 照明のスイッチを入れる" };
+      // スイッチは導入ムービーの終わりに自動で押される（[E] の対象にはしない）
+      c.interact = null;
     }
     if (sealState < 2) return c;
     if (c.gx === 0 && c.gz === 0) {
@@ -709,7 +714,7 @@ import { createWorld, STAIR } from "./three_world.js";
           else if (along < -0.5) head = true;
         }
       }
-      // plain：起伏のある地面（格子の三角形）。足元が地面より下なら押し上げて接地
+      // plain：平らな地面（y = 0。縦穴の上は抜ける）。足元が地面より下なら押し上げて接地
       if (area === "plain") {
         const g = plainGround(camX, camZ);
         if (g !== null && posY <= g + 0.5) {
@@ -786,6 +791,13 @@ import { createWorld, STAIR } from "./three_world.js";
 
   // ---- plain：明るい独立家屋の通り → 平野。68m のチャンクをプレイヤーのまわり 5×5 だけ読み、外れたものは捨てる ----
   const PLAIN_C = 6800, PLAIN_HALF = 3400, PLAIN_R = 2;
+  // 平野のスポーン：壁で囲んだ通りの同じ形の家 12 軒（plain_map.php の pl_street。x は 6 列、北の列 z −900 は南向き・南の列 z 1750 は北向き）。
+  // 玄関側の部屋（局所 x 0・z −200、蛍光灯 2 枚の下）に、玄関の方を向いて立つ
+  const PLAIN_HOUSE_X = [-2750, -1750, -750, 750, 1750, 2750];
+  function plainHouseSpawn() {
+    const x = PLAIN_HOUSE_X[Math.floor(Math.random() * PLAIN_HOUSE_X.length)];
+    return Math.random() < 0.5 ? { x, z: -900 + 200, yaw: 180 } : { x, z: 1750 - 200, yaw: 0 };
+  }
   const plainChunks = new Map();     // "cx,cz" → チャンク（当たりの箱・地面・ゾーン付き）
   const plainLoading = new Set();
   const plainStat = { loaded: 0, unloaded: 0, maxActive: 0, requests: 0 };
@@ -884,19 +896,13 @@ import { createWorld, STAIR } from "./three_world.js";
       world.setRainCover(plainCover);
     }
   }
-  // 地面の高さ（cm）。縦穴・谷底の上は null（落ちる）。チャンクが未読なら 0
+  // 地面の高さ（cm）：平野は起伏の無い平らな地面（0）。縦穴の上は null（落ちる）。チャンクが未読なら 0
   function plainGround(x, z) {
     const [cx, cz] = plainKeyOf(x, z);
     const d = plainChunks.get(`${cx},${cz}`);
     if (!d) return 0;
     for (const r of d.holes || []) if (x > r[0] && x < r[2] && z > r[1] && z < r[3]) return null;
-    if (d.flat) return 0;
-    const N = d.n, R = N + 3, lx = (x - d.x0) / d.q, lz = (z - d.z0) / d.q;
-    const ix = Math.max(0, Math.min(N - 1, Math.floor(lx))), iz = Math.max(0, Math.min(N - 1, Math.floor(lz)));
-    const tx = lx - ix, tz = lz - iz;
-    const H = (a, b) => d.h[(b + 1) * R + a + 1];
-    const h00 = H(ix, iz), h10 = H(ix + 1, iz), h01 = H(ix, iz + 1), h11 = H(ix + 1, iz + 1);
-    return tx >= tz ? h00 + (h10 - h00) * tx + (h11 - h10) * tz : h00 + (h11 - h01) * tx + (h01 - h00) * tz;
+    return 0;
   }
   function plainNear(fn) {
     const [pcx, pcz] = plainKeyOf(camX, camZ);
@@ -916,7 +922,7 @@ import { createWorld, STAIR } from "./three_world.js";
       }
     });
   }
-  // 落下ワープ（谷底・縦穴・下り階段の暗闇）と、ずっと下まで落ちたときの保険
+  // 落下ワープ（縦穴・下り階段の暗闇）と、ずっと下まで落ちたときの保険
   function checkPlainWarps() {
     if (phase !== "play") return;
     let hit = posY < -2500;
@@ -1019,10 +1025,10 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
     const inStreet = Math.abs(camX) < PLAIN_HALF && Math.abs(camZ) < PLAIN_HALF;
-    if (area === "plain" && entity.active && !inStreet) hideEntity();   // 起伏のある平野には出ない（通りの中だけ）
+    if (area === "plain" && entity.active && !inStreet) hideEntity();   // 扉の外の平野には出ない（壁で囲んだ通りの中だけ）
     if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS && (area !== "plain" || inStreet)) {
       const spot = farSpot(ENTITY_SPAWN_CELLS);
-      if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null });
+      if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null, heading: Math.random() * Math.PI * 2 });
     }
     // 周囲 3×3 から、正面が INTERACT_RANGE 以内の最寄りの対象
     activeInteract = null;
@@ -1106,15 +1112,97 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     return best;
   }
+  // 出現位置：プレイヤーから n マス以上離れた、融合体が立てるマス
   function farSpot(n) {
-    for (let t = 0; t < 24; t++) {
-      const ang = Math.random() * Math.PI * 2;
-      const gx = Math.floor(camX / CS + Math.cos(ang) * n), gz = Math.floor(camZ / CS + Math.sin(ang) * n);
+    const pgx = Math.floor(camX / CS), pgz = Math.floor(camZ / CS);
+    for (let t = 0; t < 48; t++) {
+      const ang = Math.random() * Math.PI * 2, r = n + Math.random() * 4;
+      const gx = Math.floor(camX / CS + Math.cos(ang) * r), gz = Math.floor(camZ / CS + Math.sin(ang) * r);
+      if (Math.max(Math.abs(gx - pgx), Math.abs(gz - pgz)) < n) continue;
       const c = cellMap.get(`${gx},${gz}`);
-      if (c && c.biome !== "warehouse" && c.zone !== "cab") return { x: (gx + 0.5) * CS, z: (gz + 0.5) * CS };
+      if (entWalkable(c)) return { x: (gx + 0.5) * CS, z: (gz + 0.5) * CS };
     }
     return null;
   }
+
+  // ---- 融合体の歩ける場所と経路（1 階の高さのマスだけ。壁・家具・柱の当たりはプレイヤーと同じ canStand） ----
+  const ENT_DIRS = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+  const ENT_Y = 100;                 // 平野の家の箱を調べる高さ（cm）
+  // 平野：壁で囲んだ通り（チャンク (0,0)）の家・壁・閉じた扉の箱
+  function entPlainBlocked(x, z) {
+    if (Math.abs(x) > PLAIN_HALF - 80 || Math.abs(z) > PLAIN_HALF - 80) return true;
+    const d = plainChunks.get("0,0");
+    if (!d) return false;
+    const list = d.gateBox && !plainGateOpen ? [...d.col, d.gateBox] : d.col;
+    for (const b of list) {
+      const bb = b.bb;
+      if (x < bb[0] - 80 || x > bb[3] + 80 || z < bb[2] - 80 || z > bb[5] + 80 || ENT_Y < bb[1] - 80 || ENT_Y > bb[4] + 80) continue;
+      if (b.m ? obbPush(x, ENT_Y, z, b) : spherePush(x, ENT_Y, z, b.b)) return true;
+    }
+    return false;
+  }
+  function entFree(x, z) {
+    if (area === "plain") return !!cellAt(x, z) && !entPlainBlocked(x, z);
+    return canStand(x, z, 0);
+  }
+  // 立てるマス：倉庫・かご・階段・3F だけのマス・排水口・深い水／高い床は避ける
+  function entWalkable(c) {
+    if (!c || c.biome === "warehouse" || c.zone === "cab" || c.stair || c.hv || c.drain) return false;
+    const fy = c.floorY ?? 0;
+    if (fy < -60 || fy > 60) return false;
+    return entFree((c.gx + 0.5) * CS, (c.gz + 0.5) * CS);
+  }
+  // 壁の開いた隣のマス（target はプレイヤーのいるマス：中心に物があっても行き先としては認める）
+  function entNeighbor(c, dir, target = null) {
+    if (c.walls?.[dir]) return null;
+    const [dx, dz] = ENT_DIRS[dir];
+    const n = cellMap.get(`${c.gx + dx},${c.gz + dz}`);
+    if (!n || n.walls?.[OPP[dir]]) return null;
+    return n === target || entWalkable(n) ? n : null;
+  }
+  // マスの幅優先探索（読み込み済みのマスだけ、最大 700 マス）。from を除いた to までのマスの列。届かなければ null
+  function entPath(from, to) {
+    if (from === to) return [];
+    const key = (c) => `${c.gx},${c.gz}`;
+    const prev = new Map([[key(from), null]]);
+    const q = [from];
+    for (let i = 0; i < q.length && prev.size < 700; i++) {
+      const c = q[i];
+      for (const dir of ["N", "S", "W", "E"]) {
+        const n = entNeighbor(c, dir, to);
+        if (!n || prev.has(key(n))) continue;
+        prev.set(key(n), c);
+        if (n === to) {
+          const path = [];
+          for (let p = n; p && p !== from; p = prev.get(key(p))) path.unshift(p);
+          return path;
+        }
+        q.push(n);
+      }
+    }
+    return null;
+  }
+  // 徘徊の次のマス：来た方向へは、行き止まりのときだけ戻る
+  function entPickRoam(c) {
+    const opts = [];
+    for (const dir of ["N", "S", "W", "E"]) { const n = entNeighbor(c, dir); if (n) opts.push(n); }
+    const fwd = opts.filter((n) => n !== entity.from);
+    const pool = fwd.length ? fwd : opts;
+    return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+  }
+  // (tx, tz) へ speed で 1 歩。x・z を別々に試して壁沿いに滑る。動いた距離（cm）
+  function entMove(tx, tz, speed, dt) {
+    const mx = tx - entity.x, mz = tz - entity.z, md = Math.hypot(mx, mz);
+    if (md < 1) return 0;
+    const step = Math.min(md, speed * dt), dx = (mx / md) * step, dz = (mz / md) * step;
+    const x0 = entity.x, z0 = entity.z;
+    if (entFree(entity.x + dx, entity.z)) entity.x += dx;
+    if (entFree(entity.x, entity.z + dz)) entity.z += dz;
+    const moved = Math.hypot(entity.x - x0, entity.z - z0);
+    if (moved > 0.01) entity.heading = Math.atan2(entity.x - x0, entity.z - z0);
+    return moved;
+  }
+  const cellCenter = (c) => ({ x: (c.gx + 0.5) * CS, z: (c.gz + 0.5) * CS });
   function lineOfSight(x0, z0, x1, z1) {
     const steps = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 40);
     let pgx = Math.floor(x0 / CS), pgz = Math.floor(z0 / CS);
@@ -1134,28 +1222,66 @@ import { createWorld, STAIR } from "./three_world.js";
     return true;
   }
 
-  // ---- 融合体の AI：徘徊 → 見えたら追う → 見失ったら最後に見た場所へ → あきらめる。捕まったら別の階で目を覚ます ----
+  // ---- 融合体の AI：通路をランダムに徘徊（壁・家具の当たりあり）→ 視認したら追う → 見失ったら最後に見た場所へ →
+  //      見失って ENTITY_GIVEUP_MS（3.5 秒）で徘徊へ戻る。捕まったら別の階で目を覚ます。モーションは Idle（立ち止まり）・Walk（移動）・Attack（間近） ----
   function updateEntity(dt) {
     if (!entity.active || phase !== "play" || modalOpen || bookOpen || paused) return;
-    const now = performance.now();
+    // AI の時計（ms）は動いている間の dt だけ進める（一時停止・本を読んでいる間は見失いの 3.5 秒も止まる）
+    entity.clock += dt * 1000;
+    const now = entity.clock;
     const dist = Math.hypot(camX - entity.x, camZ - entity.z);
-    const sees = posY < 150 && dist < ENTITY_DETECT && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ));
-    if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; }
+    let sees = false;
+    if (posY < 150 && dist < ENTITY_DETECT && (dist < 160 || lineOfSight(entity.x, entity.z, camX, camZ))) {
+      const off = Math.abs((((Math.atan2(camX - entity.x, camZ - entity.z) - entity.heading) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+      sees = entity.chasing || dist < 220 || off < ENTITY_FOV;
+    }
+    if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; entity.waitUntil = 0; }
     else if (entity.chasing) {
       if (!entity.lostAt) entity.lostAt = now;
-      if (now - entity.lostAt > ENTITY_GIVEUP_MS) { entity.chasing = false; entity.lastSeen = null; }
+      if (now - entity.lostAt > ENTITY_GIVEUP_MS) Object.assign(entity, { chasing: false, lastSeen: null, path: null, goal: null });
     }
-    let tx = camX, tz = camZ, speed = ENTITY_SPEED_ROAM;
-    if (sees) speed = ENTITY_SPEED_CHASE;
-    else if (entity.chasing && entity.lastSeen) { tx = entity.lastSeen.x; tz = entity.lastSeen.z; speed = ENTITY_SPEED_SEARCH; }
-    const mx = tx - entity.x, mz = tz - entity.z, md = Math.hypot(mx, mz);
-    if (md > 40) { entity.x += (mx / md) * speed * dt; entity.z += (mz / md) * speed * dt; }
-    world.setEntity(true, entity.x, entity.z);
+    const here = cellAt(entity.x, entity.z);
+    let speed = 0, moved = 0;
+    if (entity.chasing && entity.lastSeen) {
+      // 追跡（見えている）・捜索（最後に見た場所へ）：マスの経路をたどり、同じマスに入ったらまっすぐ
+      const T = entity.lastSeen, tc = cellAt(T.x, T.z);
+      speed = sees ? ENTITY_SPEED_CHASE : ENTITY_SPEED_SEARCH;
+      if (!entity.path || now - entity.pathAt > 350) { entity.path = here && tc ? entPath(here, tc) : null; entity.pathAt = now; }
+      const path = entity.path;
+      while (path?.length && (cellAt(entity.x, entity.z) === path[0]
+        && Math.hypot(cellCenter(path[0]).x - entity.x, cellCenter(path[0]).z - entity.z) < 70)) path.shift();
+      const p = path?.length ? cellCenter(path[0]) : T;
+      moved = entMove(p.x, p.z, speed, dt);
+      if (!sees && !path?.length && Math.hypot(T.x - entity.x, T.z - entity.z) < 50) { entity.lastSeen = null; entity.path = null; }
+      entity.goal = null;
+    } else if (now >= entity.waitUntil && here) {
+      // 徘徊：隣のマスの中心へ。着いたら次のマス（ときどき立ち止まって辺りをうかがう）
+      if (!entity.goal) { entity.cur = here; entity.goal = entPickRoam(here); }
+      if (entity.goal) {
+        const g = cellCenter(entity.goal);
+        speed = ENTITY_SPEED_ROAM;
+        moved = entMove(g.x, g.z, speed, dt);
+        if (Math.hypot(g.x - entity.x, g.z - entity.z) < 30) {
+          entity.from = entity.cur;
+          entity.cur = entity.goal;
+          entity.goal = entPickRoam(entity.cur);
+          if (Math.random() < 0.14) entity.waitUntil = now + 700 + Math.random() * 1300;
+        }
+      }
+    }
+    // 引っかかった（0.8 秒ほぼ動けない）：経路と行き先を選び直す
+    if (speed > 0 && moved < speed * dt * 0.25) {
+      entity.stuckT += dt;
+      if (entity.stuckT > 0.8) { entity.stuckT = 0; entity.path = null; entity.from = entity.goal; entity.goal = null; }
+    } else entity.stuckT = 0;
+    if (sees && dist < 260) entity.heading = Math.atan2(camX - entity.x, camZ - entity.z);
+    entity.anim = sees && dist < 260 ? "Attack" : moved > speed * dt * 0.25 && speed > 0 ? "Walk" : "Idle";
+    world.setEntity(true, entity.x, entity.z, entity.anim, entity.heading, speed / ENTITY_SPEED_ROAM);
     if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / 800)).toFixed(2);
     if (dist < 85 && posY < 100) startTransition("caught");
   }
   function hideEntity() {
-    Object.assign(entity, { active: false, chasing: false, lastSeen: null });
+    Object.assign(entity, { active: false, chasing: false, lastSeen: null, goal: null, cur: null, from: null, path: null, waitUntil: 0, stuckT: 0, anim: "Idle" });
     world.setEntity(false, 0, 0);
     if (dangerPulse) dangerPulse.style.opacity = "0";
   }
@@ -1164,8 +1290,10 @@ import { createWorld, STAIR } from "./three_world.js";
   // 全 6 層（開始の lobby を含む）を訪れたあとの次の遷移は、別のエリアではなく本のエンディングへ
   const ALL_AREAS = ["lobby", ...AREAS];
   const allVisited = () => ALL_AREAS.every((a) => obs.areas.has(a));
+  // 行き先は未訪問のエリアだけ（1 ゲームで同じエリアは二度出ない）。全部訪れたら呼ばれる前にエンディングへ分岐するが、念のため今のエリア以外へ
   function pickArea() {
-    const pool = AREAS.filter((a) => a !== area);
+    let pool = AREAS.filter((a) => !obs.areas.has(a));
+    if (!pool.length) pool = AREAS.filter((a) => a !== area);
     return pool[Math.floor(Math.random() * pool.length)];
   }
   // 新しいエリアのセル（スタート付近）を読み、世界を作り直す。カメラは呼び出し側で置く
@@ -1262,7 +1390,13 @@ import { createWorld, STAIR } from "./three_world.js";
       world.setPower(true, 0);
       levelPowered = true; hidePeek();
       camX = 0 * CS + ox; camZ = -1 * CS + oz;        // 新しいエリアのかご (0,-1) の同じ位置へ
-      updateVisibleChunks(0, -1);
+      // 平野だけは、かごではなく通りの家の中へ（扉が閉まっている間にまばたきして入れ替わる）
+      if (area === "plain") {
+        const s = plainHouseSpawn();
+        camX = s.x; camZ = s.z; camYaw = s.yaw;
+        blink(650);
+      }
+      updateVisibleChunks(Math.floor(camX / CS), Math.floor(camZ / CS));
       world.setBiome(cellMap.get("0,0"));
       world.setPlateText(`B${Math.max(1, basement)}F`, `地下 ${Math.max(1, basement)} 階`);
       world.setElevatorFloor(`${indicatorNum}F`, true);
@@ -1291,7 +1425,10 @@ import { createWorld, STAIR } from "./three_world.js";
     // door：平野の給水塔の点検口・通り抜け家の鋼鉄の扉（開けた先の暗闇へ入って別エリアへ）
     if (kind === "fall") { obs.falls++; playFall(); } else if (kind === "lift") { obs.rides++; playDing(); playMotor(2.2); } else if (kind === "door") { obs.rides++; } else { obs.contacts++; playCaught(); }
     trans = { kind, t0: performance.now(), next: pickArea(), loaded: false, failed: false };
+    // 捕まったとき：暗転していく間、融合体は目の前（1.5m）で Attack のまま（次のエリアの読み込み・目覚めで消える）
+    const grab = kind === "caught" && entity.active ? Math.atan2(entity.x - camX, entity.z - camZ) : null;
     hideEntity();
+    if (grab !== null) world.setEntity(true, camX + Math.sin(grab) * 150, camZ + Math.cos(grab) * 150, "Attack", grab + Math.PI, 1);
     if (blackout) {
       blackout.textContent = kind === "caught" && dogMode ? "巨大な犬に押し倒されて、顔じゅうを舐められた……" : "";
       blackout.classList.toggle("slow", kind === "caught");
@@ -1304,8 +1441,12 @@ import { createWorld, STAIR } from "./three_world.js";
       camX = 0.5 * CS; camZ = 0.55 * CS; camYaw = 180; camPitch = 0;
       posY = 0; velY = 0; airborne = false;
       resetGravity();
-      // 捕まったとき：スタート付近の空いたセルの白いベッド（bed_white.glb）の上で目を覚まし、横へ降りて立つ
-      if (kind === "caught") {
+      // 平野：どの来かたでも、壁で囲んだ通りの家（12 軒のどれか）の 1F の中で目を覚ます
+      if (area === "plain") {
+        const s = plainHouseSpawn();
+        camX = s.x; camZ = s.z; camYaw = s.yaw;
+      } else if (kind === "caught") {
+        // 捕まったとき：スタート付近の空いたセルの白いベッド（bed_white.glb）の上で目を覚まし、横へ降りて立つ
         const spot = findWakeSpot();
         if (spot) {
           world.placeWakeBed(spot.bedX, spot.bedZ, spot.ry);
@@ -1357,6 +1498,7 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     if (trans.loaded && phase !== "wake") {
       phase = "wake";
+      if (!entity.active) world.setEntity(false, 0, 0);
       trans.wakeAt = now + 900;
       eyeDrop = 0;
       if (eyelids) eyelids.classList.add("shut");
@@ -1496,11 +1638,11 @@ import { createWorld, STAIR } from "./three_world.js";
     if (t > T_CLOSE && !F.close) { F.close = true; world.toggleDoor("0,0"); playThud(); sealState = 1; }
     if (t > T_SEAL && !F.seal) { F.seal = true; sealNow(); }
     updatePeek(now);
-    // スイッチの前で操作が渡る（照明はまだ消えたまま。押すのはプレイヤー）
+    // スイッチの前で、導入の流れのまま自動で押す（[E] の案内は出さない）→ 蛍光灯が点いて操作が渡る
     if (t >= MOVIE_END && !F.on) {
       F.on = true;
+      pressLightSwitch(now);
       handControl(now);
-      if (movie?.autoPress || F.autoPress) pressLightSwitch(now);
     }
     if (caption && t > 3600) caption.classList.add("gone");
   }
@@ -1594,6 +1736,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "plain_gate") { if (!plainGateOpen) { plainGateOpen = true; world.openPlainGate(); playDoor(true, true); } return; }
     if (it.kind === "plain_lift") { if (phase === "play") { world.pressElevator(); startTransition("lift"); } return; }
     if (it.kind === "plain_door") { if (phase === "play") { playDoor(true, true); startTransition("door"); } return; }
+    if (it.kind === "library_exit") { openLibraryExit(key); return; }
     if (it.kind === "hdoor") { hospDoorOpen.add(it.i); world.openHDoor(it.i); playDoor(true); return; }
     if (it.kind === "elev_wing") { world.pressElevator(); flashPrompt("……ランプは点いたが、何も来ない"); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
@@ -1607,6 +1750,18 @@ import { createWorld, STAIR } from "./three_world.js";
       vendingDispensed.set(key, (vendingDispensed.get(key) || 0) + 1);
       document.getElementById("can-modal").classList.remove("hidden");
     }
+  }
+  // 図書館の異質な本棚：手前へ扉のように開き（約 1.1 秒）、奥の暗闇へ吸い込まれるように別エリアへ（遷移 door）
+  let libExitAt = 0;
+  function openLibraryExit(key) {
+    if (phase !== "play" || libExitAt) return;
+    const c = cellMap.get(key);
+    if (c) c.interact = null;            // 二度押せない（[E] の案内も消える）
+    world.openSecretShelf(key);
+    playDoor(true, true);
+    libExitAt = performance.now();
+    keys.clear();
+    setTimeout(() => { libExitAt = 0; if (phase === "play" && area === "library") startTransition("door"); }, 1150);
   }
   document.getElementById("btn-drink-can")?.addEventListener("click", () => { stamina = 100; exhausted = false; closeAllModals(); });
   ["arcade-close", "btn-close-can"].forEach((id) => document.getElementById(id)?.addEventListener("click", closeAllModals));
@@ -1965,7 +2120,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if ((phase !== "play" && phase !== "ride") || modalOpen || bookOpen || paused) return;
     if (document.pointerLockElement === viewport || dragging) {
       camYaw += e.movementX * settings.sens;
-      camPitch = Math.max(-36, Math.min(36, camPitch - e.movementY * settings.sens));
+      camPitch = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, camPitch - e.movementY * settings.sens));
     }
   });
   window.addEventListener("keydown", (e) => {
@@ -2126,6 +2281,9 @@ import { createWorld, STAIR } from "./three_world.js";
       basement, indicatorNum, ride: !!ride, interact: activeInteract?.kind || null, interactKey: activeInteractKey,
       prompt: interactPrompt?.classList.contains("hidden") ? "" : interactPrompt?.textContent }),
     interact: () => triggerInteract(), setPaused: (p) => setPaused(p), startMovie, canStand, lineOfSight,
+    // 融合体の AI だけを dt 秒ずつ n 回進める（描画の遅い環境での徘徊・追跡の検証用）。各回の位置・状態を返す
+    entityStep(dt = 1 / 60, n = 1) { const out = []; for (let i = 0; i < n; i++) { updateEntity(dt); out.push([entity.x, entity.z, entity.anim, entity.chasing, entity.active]); } return out; },
+    entWalkable,
     // ムービーを飛ばして照明のスイッチも押した状態にする（デバッグ・スモークテスト用）
     skipMovie() { if (phase === "intro") { if (!movie) startMovie(); movie.t0 = performance.now() - MOVIE_END + 50; movie.flags.autoPress = true; } },
     // ムービーを ms の時点で止める（null で再開）。輝度の実測用

@@ -58,10 +58,10 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
 <body data-biome="warehouse" data-mode="normal" class="in-opening">
 
   <!-- 0. 導入ムービー：背後は Three.js の薄暗いスーパー 1F のバックヤード（地下へ下りる階段の上）。クリック（またはキー）で自動のムービーが始まり、
-       暗転カットなしで階段を下りて地下倉庫へ → 鉄扉をくぐる（蛍光灯の消えた薄暗い Level 0。奥の出入口から融合体が一瞬覗く）→ 扉が閉まる → スイッチの前で操作が渡り、[E] で押した瞬間に蛍光灯が点く -->
+       暗転カットなしで階段を下りて地下倉庫へ → 鉄扉をくぐる（蛍光灯の消えた薄暗い Level 0。奥の出入口から融合体が一瞬覗く）→ 扉が閉まる → スイッチが自動で押されて蛍光灯が点き、操作が渡る。
+       開始時の場所・階の表示（旧 .op-time「閉店後のスーパー 1F バックヤード」）は出さない -->
   <section class="opening-stage" id="opening-stage" aria-label="導入">
-    <p class="op-caption" id="op-caption"><span class="op-time">閉店後のスーパー　1F バックヤード　23:41</span>
-      階段の下、地下倉庫の奥の鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる。</p>
+    <p class="op-caption" id="op-caption">階段の下、地下倉庫の奥の鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる。</p>
     <p class="op-hint">クリックで始める</p>
   </section>
 
