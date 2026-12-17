@@ -6,11 +6,14 @@ declare(strict_types=1);
  * （セル gx ⇔ -gx、x[cm] ⇔ 340 - x）。東の翼と中央を定義し、西の翼は鏡に映して作る。
  *
  * 1F：中央のロビー（エレベーターのかご (0,-1) の南）→ 東西の待合室（赤 LED 000 の暗い受付・ベンチ・翼のエレベーター）→
- *     診察室・病室、双子のアトリウム（3×4・天窓 25.2m）、80 床の過密ベッドホール（中央で両翼の病棟が融合した 7×5・天井 10.8m）
+ *     診察室・病室（3×2）→ 翼の外側を南北に貫く長い廊下（1×12）→ 大部屋の病棟 3 つ・第 2 診察室、アトリウムの東と南の連絡廊下、
+ *     双子のアトリウム（3×4・天窓 25.2m）、80 床の過密ベッドホール（中央で両翼の病棟が融合した 7×9・天井 10.8m）
  * 2F：アトリウムの L 字の回廊（東側の階段で 1F から上がる）
  * 3F：回廊の西の壁のくぼみ（ニッチ）を 90° 重力で登った先の踊り場 L3（床 7.2m）。L3 の西の壁は「扉の上を歩く廊下」の床（90°）。
  *     廊下の南側は床が抜けた縦穴（落ちたら別エリア）。壁の 6 枚の扉のうち 1 枚が正解（ホールへ抜けるトンネル）、2〜3 枚が落とし穴、残りは浅い物入れ。
  *     トンネルの中で重力が 180° に回り、ホールの天井（10.8m）へ。天井の溝（幅 1.8m）は Space で跳び越える。南の壁を伝って床へ戻れる
+ *     扉の廊下の南の突き当たりは「ねじれの廊下」：断面 3.4m 角の筒が南へ 10.2m 進むあいだに 90° → 180° へ連続してロールし、
+ *     床が天井側へ裏返る（重力も進み具合 t に合わせて回る）。抜けた先の逆さの連絡通路からホールの天井（東の帯）へ出る
  *
  * 当たり判定・描画・重力の切り替えは、セルごとに分けた箱のリスト（cm）で渡す：
  *   hbox（回転重力中の当たり判定）・hr（描画する箱と物）・hz（重力の切り替えゾーン）・hw（落下ワープのゾーン）・hd（扉）
@@ -30,6 +33,11 @@ const HOSP_DFACE = 1700;
 const HOSP_DOOR_W = 124;
 const HOSP_DOOR_Y0 = 760;
 const HOSP_DOOR_Y1 = 970;
+// ベッドホールの南の壁（gz 5..13）
+const HOSP_HALL_Z1 = 4760;
+// ねじれの廊下（東の翼）：筒の中心軸 (x, y) = (1870, 910)、内法 340 角。z 3400..4420 で上方向が +x → -y へ回る。
+// 南の連絡通路（z 4420..4760、x 1360..2040、逆さの床 = y 1080）からホールの東の壁の穴へ
+const HOSP_TW = ['cx' => 1870, 'cy' => 910, 'half' => 170, 'z0' => 3400, 'z1' => 4420, 'n' => 18];
 
 function hosp_rng(int $seed): Closure
 {
@@ -109,14 +117,22 @@ function hosp_build(int $seed): array
     $rooms = [
         ['lobby', -1, 0, 3, 3, 360, 'lobby', false],
         ['corrC', 0, 3, 1, 2, 300, 'corr', false],
-        ['hall', -3, 5, 7, 5, HOSP_TOP3, 'hall', false],
+        ['hall', -3, 5, 7, 9, HOSP_TOP3, 'hall', false],
         ['corrL', 2, 1, 1, 1, 300, 'corr', true],
         ['wait', 3, 0, 4, 4, 360, 'waiting', true],
-        ['exam', 7, 0, 2, 2, 340, 'exam', true],
-        ['ward', 7, 2, 2, 2, 340, 'ward', true],
+        ['exam', 7, 0, 3, 2, 340, 'exam', true],
+        ['ward', 7, 2, 3, 2, 340, 'ward', true],
         ['corrA', 6, 4, 1, 1, 300, 'corr', true],
         ['atr', 6, 5, 3, 4, HOSP_ATR_TOP, 'atrium', true],
         ['corrH', 4, 5, 2, 1, 300, 'corr', true],
+        // 翼の外側の長い廊下と、その先の病棟・診察室・連絡廊下
+        ['corrE', 10, 0, 1, 12, 300, 'corr', true],
+        ['ward2', 11, 0, 3, 4, 340, 'ward', true],
+        ['ward3', 11, 5, 3, 4, 340, 'ward', true],
+        ['exam2', 11, 10, 2, 2, 340, 'exam', true],
+        ['corrB', 9, 5, 1, 1, 300, 'corr', true],
+        ['corrS', 6, 9, 4, 1, 300, 'corr', true],
+        ['ward4', 7, 10, 3, 3, 340, 'ward', true],
     ];
     $addRoom = function (string $name, int $x, int $z, int $w, int $d, int $h, string $kind, string $side) use (&$M): void {
         $id = count($M['rooms']);
@@ -152,7 +168,8 @@ function hosp_build(int $seed): array
     $door(0, 2, 'S');
     $door(0, 4, 'S');
     $M['open']['0,0']['N'] = true;   // エレベーターのかご (0,-1)（扉はかごの側が描く）
-    foreach ([[1, 1, 'E'], [2, 1, 'E'], [6, 0, 'E'], [6, 2, 'E'], [6, 3, 'S'], [6, 4, 'S'], [6, 5, 'W'], [4, 5, 'W']] as [$x, $z, $dir]) {
+    foreach ([[1, 1, 'E'], [2, 1, 'E'], [6, 0, 'E'], [6, 2, 'E'], [6, 3, 'S'], [6, 4, 'S'], [6, 5, 'W'], [4, 5, 'W'],
+        [9, 0, 'E'], [9, 2, 'E'], [10, 1, 'E'], [10, 6, 'E'], [10, 10, 'E'], [8, 5, 'E'], [9, 5, 'E'], [9, 9, 'E'], [8, 9, 'S'], [6, 8, 'S']] as [$x, $z, $dir]) {
         $door($x, $z, $dir);
         $door(-$x, $z, HOSP_MDIR[$dir]);
     }
@@ -169,7 +186,7 @@ function hosp_build(int $seed): array
         $M['stair'][($sg * 8) . ',6'] = ['N', 1];
     }
     // 3F の構造だけがあるマス（1F・2F には入れない。描画と当たり判定は hbox / hr）
-    foreach ([[5, 6], [4, 6], [4, 7], [4, 8], [4, 9], [5, 7], [5, 8], [5, 9]] as [$x, $z]) {
+    foreach ([[5, 6], [4, 6], [4, 7], [4, 8], [4, 9], [5, 7], [5, 8], [5, 9], [5, 10], [5, 11], [5, 12], [4, 13], [5, 13]] as [$x, $z]) {
         foreach ([$x, -$x] as $xx) {
             $M['cells']["$xx,$z"] = ['room' => -1, 'kind' => 'void', 'h' => HOSP_TOP3, 'hv' => true];
         }
@@ -245,7 +262,8 @@ function hosp_build(int $seed): array
     }
     $solid($E, [$DF - 20, HOSP_DOOR_Y0, $zs, $DF, HOSP_DOOR_Y1, 3400], 'wall');
     $solid($E, [$DF, $T3, 2380, 2040, $T3 + 40, 3400], 'ceil');                 // 廊下の天井（90° では右の壁）
-    $solid($E, [$DF, $F3 - 40, 3380, 2040, $T3, 3400], 'wall');                 // 南の突き当たり
+    // 南の突き当たりは無く、そのままねじれの廊下へ（筒の入口の縁：縦穴の側の y 700..740 だけ塞ぐ）
+    $solid($E, [$DF, 700, 3380, 2040, 740, 3400], 'wall');
     $solid($E, [2020, -640, 2380, 2040, $T3, 3400], 'wall');                    // 東（アトリウムの壁の裏）：90° では天井
     foreach ([2550, 2890, 3230] as $lz) {
         $E['render'][] = ['t' => 'light', 'p' => [1870, $T3 - 4, $lz], 'k' => 0.4, 'panel' => [45, 110], 'bad' => $lz === 2890];
@@ -285,17 +303,21 @@ function hosp_build(int $seed): array
         $E['hd'][] = ['i' => $i, 'kind' => $kind, 'p' => [$DF - 10, ($y0 + $y1) / 2, $zc], 'n' => [1, 0, 0], 'w' => HOSP_DOOR_W, 'h' => $y1 - $y0];
         $E['box'][] = ['b' => [$DF - 14, $y0, $za, $DF - 6, $y1, $zb], 'door' => $i];
     }
+    // ねじれの廊下（描画は three_world.js の twist、当たり判定は断面ごとの回転した箱）と南の逆さの連絡通路
+    hosp_twist($E);
     // ホールの天井（10.8m）：東の帯（着地）・溝（幅 1.8m、落ちたら別エリア）・ベッドの天井
-    $solid($E, [1020, $T3, 1700, 1352, $T3 + 40, 3400], 'ceil');
-    $solid($E, [840, $T3 + 600, 1700, 1020, $T3 + 640, 3400], 'black');
-    $solid($E, [820, $T3, 1700, 840, $T3 + 600, 3400], 'dark');
-    $solid($E, [1020, $T3 + 40, 1700, 1040, $T3 + 600, 3400], 'dark');
-    $E['warps'][] = [840, $T3 + 260, 1700, 1020, $T3 + 640, 3400];
-    foreach ([2040, 2720] as $lz) {
+    $HZ = HOSP_HALL_Z1;
+    $solid($E, [1020, $T3, 1700, 1352, $T3 + 40, $HZ], 'ceil');
+    $solid($E, [840, $T3 + 600, 1700, 1020, $T3 + 640, $HZ], 'black');
+    $solid($E, [820, $T3, 1700, 840, $T3 + 600, $HZ], 'dark');
+    $solid($E, [1020, $T3 + 40, 1700, 1040, $T3 + 600, $HZ], 'dark');
+    $E['warps'][] = [840, $T3 + 260, 1700, 1020, $T3 + 640, $HZ];
+    foreach ([2040, 2720, 3400, 4080] as $lz) {
         $E['render'][] = ['t' => 'light', 'p' => [1190, $T3 - 4, $lz], 'k' => 0.7, 'panel' => [45, 120]];
     }
     // 重力の切り替え（from：今の目標の上方向、up：新しい上方向、move：その向きへ歩いているときだけ）
-    $E['zones'][] = ['b' => [2040, 350, $nz0 + 30, 2104, 440, $nz1 - 30], 'from' => [0, 1, 0], 'up' => [1, 0, 0], 'move' => [-1, 0, 0], 'snapZ' => ($nz0 + $nz1) / 2];
+    // （x 2124 まで：2F の壁際の当たり x ≥ 2092 との重なりを 32cm にして、低い FPS の大きな歩幅でも必ず入る）
+    $E['zones'][] = ['b' => [2040, 350, $nz0 + 30, 2124, 440, $nz1 - 30], 'from' => [0, 1, 0], 'up' => [1, 0, 0], 'move' => [-1, 0, 0], 'snapZ' => ($nz0 + $nz1) / 2];
     $E['zones'][] = ['b' => [$nx0 - 5, 350, $nz0, $nx0 + 60, 445, $nz1], 'from' => [1, 0, 0], 'up' => [0, 1, 0], 'move' => [0, -1, 0]];
     $E['zones'][] = ['b' => [2035, 350, 1700, 2110, 445, 3060], 'from' => [1, 0, 0], 'up' => [0, 1, 0], 'move' => [0, -1, 0]];
     $E['zones'][] = ['b' => [2035, 740, 1700, 2400, 2600, 3060], 'from' => [1, 0, 0], 'up' => [0, 1, 0]];   // アトリウムの壁を登りすぎたら落とす
@@ -305,9 +327,9 @@ function hosp_build(int $seed): array
     $E['zones'][] = ['b' => [$DF - 5, $F3 - 5, 2050, $DF + 60, $F3 + 70, 2370], 'from' => [1, 0, 0], 'up' => [0, 1, 0], 'move' => [0, -1, 0]];
 
     // ---- 中央：ベッドホール（床 40 床＋天井 40 床）・ホールの天井の中央部分・南の壁の重力 ----
-    $solid($C, [-500, $T3, 1700, 840, $T3 + 40, 3400], 'ceil');
-    $C['zones'][] = ['b' => [-1020, 860, 3330, 1360, $T3 + 5, 3400], 'from' => [0, -1, 0], 'up' => [0, 0, -1], 'move' => [0, 0, 1]];
-    $C['zones'][] = ['b' => [-1020, -5, 3325, 1360, 85, 3400], 'from' => [0, 0, -1], 'up' => [0, 1, 0], 'move' => [0, -1, 0]];
+    $solid($C, [-500, $T3, 1700, 840, $T3 + 40, $HZ], 'ceil');
+    $C['zones'][] = ['b' => [-1020, 860, $HZ - 70, 1360, $T3 + 5, $HZ], 'from' => [0, -1, 0], 'up' => [0, 0, -1], 'move' => [0, 0, 1]];
+    $C['zones'][] = ['b' => [-1020, -5, $HZ - 75, 1360, 85, $HZ], 'from' => [0, 0, -1], 'up' => [0, 1, 0], 'move' => [0, -1, 0]];
     $beds = hosp_beds($rnd, $frand);
     foreach ($beds as [$x, $z, $ry, $ceil]) {
         $y = $ceil ? $T3 : 0;
@@ -319,7 +341,7 @@ function hosp_build(int $seed): array
     }
     // 天井の照明（ベッドの列の間）と、床の高さの補助灯
     foreach ([-90, 430] as $lx) {
-        foreach ([2000, 2550, 3100] as $lz) {
+        foreach ([2000, 2550, 3100, 3650, 4200] as $lz) {
             $C['render'][] = ['t' => 'light', 'p' => [$lx, $T3 - 4, $lz], 'k' => 1.25, 'panel' => [45, 140]];
             $C['render'][] = ['t' => 'light', 'p' => [hosp_mx($lx), $T3 - 4, $lz], 'k' => 1.25, 'panel' => [45, 140]];
         }
@@ -331,6 +353,11 @@ function hosp_build(int $seed): array
     // ---- 東の翼を鏡に映して西へ ----
     $W = ['box' => [], 'render' => [], 'zones' => [], 'warps' => [], 'hd' => []];
     foreach ($E['box'] as $b) {
+        if (isset($b['o'])) {
+            // 回転した箱（ねじれの廊下）：中心の x と、z 軸まわりの回転の向きを反転
+            $W['box'][] = ['o' => [hosp_mx($b['o'][0]), $b['o'][1], $b['o'][2]], 'q' => [0, 0, -$b['q'][2], $b['q'][3]], 'cell' => [-$b['cell'][0], $b['cell'][1]]] + $b;
+            continue;
+        }
         $W['box'][] = ['b' => hosp_mbox($b['b'])] + $b;
     }
     foreach ($E['render'] as $it) {
@@ -343,6 +370,13 @@ function hosp_build(int $seed): array
         $m['up'] = [-$zn['up'][0], $zn['up'][1], $zn['up'][2]];
         if (isset($zn['move'])) {
             $m['move'] = [-$zn['move'][0], $zn['move'][1], $zn['move'][2]];
+        }
+        if (isset($zn['twist'])) {
+            $tw = $zn['twist'];
+            $tw['upA'] = [-$tw['upA'][0], $tw['upA'][1], $tw['upA'][2]];
+            $tw['upB'] = [-$tw['upB'][0], $tw['upB'][1], $tw['upB'][2]];
+            $tw['c'] = [hosp_mx($tw['c'][0]), $tw['c'][1]];
+            $m['twist'] = $tw;
         }
         $W['zones'][] = $m;
     }
@@ -364,6 +398,12 @@ function hosp_build(int $seed): array
     $M['orphans'] = 0;
     foreach ([$E, $W, $C] as $S) {
         foreach ($S['box'] as $b) {
+            if (isset($b['o'])) {
+                $key = $b['cell'][0] . ',' . $b['cell'][1];
+                unset($b['cell']);
+                $M['box'][$key][] = $b;
+                continue;
+            }
             foreach (hosp_split($b['b']) as [$key, $piece]) {
                 if (!isset($M['cells'][$key])) {
                     $M['orphans']++;
@@ -396,6 +436,9 @@ function hosp_build(int $seed): array
         }
         foreach ($S['zones'] as $zn) {
             foreach (hosp_cells_of($zn['b']) as $key) {
+                if (isset($zn['twist']) && !isset($M['cells'][$key])) {
+                    continue;
+                }
                 if (isset($M['cells'][$key])) {
                     $M['zones'][$key][] = $zn;
                 }
@@ -421,6 +464,56 @@ function hosp_build(int $seed): array
     return $M;
 }
 
+/**
+ * ねじれの廊下（東の翼。西は鏡に映す）：断面 HOSP_TW['n'] 枚。k 枚目の中央の進み具合 t で、上方向 u = upA·cos(t·90°) + upB·sin(t·90°)。
+ * 床（-u 側）・天井（+u 側）・左右の壁（±s 側、s は u を z 軸まわりに +90° 回した向き）を厚さ 40cm の回転した箱にする（当たり判定は筒の中心のセルへ）。
+ * 隣の断面とは 6cm ずつ重ね、継ぎ目に隙間を作らない。描画は 1 つの 'twist' の物（three_world.js が同じ式で断面を組む）
+ */
+function hosp_twist(array &$E): void
+{
+    $T = HOSP_TW;
+    [$cx, $cy, $hf, $z0, $z1, $n] = [$T['cx'], $T['cy'], $T['half'], $T['z0'], $T['z1'], $T['n']];
+    $upA = [1, 0, 0];
+    $upB = [0, -1, 0];
+    $seg = ($z1 - $z0) / $n;
+    $gx = intdiv($cx, HOSP_CS);
+    for ($k = 0; $k < $n; $k++) {
+        $t = ($k + 0.5) / $n;
+        $a = $t * M_PI / 2;
+        $u = [$upA[0] * cos($a) + $upB[0] * sin($a), $upA[1] * cos($a) + $upB[1] * sin($a)];
+        $s = [-$u[1], $u[0]];
+        $ang = atan2($u[1], $u[0]);
+        $q = [0, 0, sin($ang / 2), cos($ang / 2)];
+        $zc = $z0 + ($k + 0.5) * $seg;
+        $cell = [$gx, (int)floor($zc / HOSP_CS)];
+        $hz = $seg / 2 + 6;
+        // [中心のずれ（u, s 方向）, 半分の大きさ（u, s 方向）]
+        foreach ([[-($hf + 20), 0, 20, $hf + 40], [$hf + 20, 0, 20, $hf + 40], [0, $hf + 20, $hf + 40, 20], [0, -($hf + 20), $hf + 40, 20]] as [$du, $ds, $hu, $hs]) {
+            $E['box'][] = ['o' => [$cx + $u[0] * $du + $s[0] * $ds, $cy + $u[1] * $du + $s[1] * $ds, $zc], 'h' => [$hu, $hs, $hz], 'q' => $q, 'cell' => $cell];
+        }
+    }
+    $E['render'][] = ['t' => 'twist', 'p' => [$cx, $cy, ($z0 + $z1) / 2], 'c' => [$cx, $cy], 'z' => [$z0, $z1], 'half' => $hf, 'n' => $n, 'upA' => $upA, 'upB' => $upB];
+    // 重力：筒の中では進み具合 t（z）に合わせて上方向を回す（app.js）。前後の扉の廊下・連絡通路にも少し掛けて、t = 0 / 1 の向きへ正確に揃える
+    $E['zones'][] = ['b' => [$cx - 300, $cy - 300, $z0 - 120, $cx + 300, $cy + 300, $z1 + 300], 'from' => $upA, 'up' => $upB,
+        'twist' => ['z0' => $z0, 'z1' => $z1, 'upA' => $upA, 'upB' => $upB, 'c' => [$cx, $cy]]];
+    // 南の逆さの連絡通路（x 1360..2040、z 4420..4760、床 = y 1080 の上面ではなく下面、天井 = y 740）：北の壁は筒の口（x 1700..2040）だけ開ける
+    $Y0 = (int)($cy - $hf);
+    $Y1 = (int)($cy + $hf);
+    $Z1 = HOSP_HALL_Z1;
+    $put = function (array $b, string $m) use (&$E): void {
+        $E['render'][] = ['t' => 'box', 'm' => $m, 'b' => $b];
+        $E['box'][] = ['b' => $b];
+    };
+    $put([1360, $Y1, $z1, 2040, $Y1 + 40, $Z1], 'ceil');            // 逆さの床（ホールの天井と同じ面）
+    $put([1360, $Y0 - 40, $z1, 2040, $Y0, $Z1], 'floor');           // 逆さの天井
+    $put([1360, $Y0, $z1, 1700, $Y1, $z1 + 20], 'wall');            // 北の壁（筒の口の西）
+    $put([1360, $Y0, $Z1 - 20, 2040, $Y1, $Z1], 'wall');            // 南の壁
+    $put([2020, $Y0, $z1, 2040, $Y1, $Z1], 'wall');                 // 東の突き当たり
+    $E['render'][] = ['t' => 'light', 'p' => [1700, $Y0 + 4, ($z1 + $Z1) / 2], 'k' => 0.45, 'panel' => [110, 45], 'flip' => true];
+    // 筒の外へ落ちたときの受け（来ないはずだが念のため）
+    $E['warps'][] = [1360, -650, $z0, 2380, 300, $Z1];
+}
+
 /** 描画する物の鏡像 */
 function hosp_mitem(array $it): array
 {
@@ -434,6 +527,11 @@ function hosp_mitem(array $it): array
         if (isset($it[$k])) {
             $m[$k] = -$it[$k];
         }
+    }
+    if ($it['t'] === 'twist') {
+        $m['c'] = [hosp_mx($it['c'][0]), $it['c'][1]];
+        $m['upA'] = [-$it['upA'][0], $it['upA'][1], $it['upA'][2]];
+        $m['upB'] = [-$it['upB'][0], $it['upB'][1], $it['upB'][2]];
     }
     return $m;
 }
@@ -492,7 +590,7 @@ function hosp_beds(Closure $rnd, Closure $frand): array
     }
     $spread = 0.94 + $frand() * 0.08;
     for ($r = 0; $r < 5; $r++) {
-        $z = 2110 + $r * 285 + ($frand() - 0.5) * 30;
+        $z = 2090 + $r * 560 + ($frand() - 0.5) * 30;
         for ($k = 0; $k < 4; $k++) {
             $off = (130 + 260 * $k) * $spread;
             $ry = match ($rowMode[$r]) { 0 => 0.0, 1 => M_PI / 2, default => ($k % 2 ? 0.22 : -0.22) };
@@ -505,7 +603,7 @@ function hosp_beds(Closure $rnd, Closure $frand): array
     // 天井：中央の列（鏡の軸の上）は 0° か 180° だけ
     $cs = 0.96 + $frand() * 0.06;
     for ($r = 0; $r < 8; $r++) {
-        $z = 1830 + $r * 205;
+        $z = 1840 + $r * 380;
         $flip = $rnd(2) ? M_PI : 0.0;
         $out[] = [$ax, $z, $flip, true];
         for ($k = 1; $k <= 2; $k++) {
@@ -583,7 +681,7 @@ function hosp_furnish(array &$M, array &$E, array &$C, Closure $rnd, Closure $fr
     $frame($E, 'E', 3052, 2890, 180);
     // ホール（北の壁・南の壁。床の高さ）
     $framePair('N', -330, 1708, 200);
-    $framePair('S', -530, 3392, 200);
+    $framePair('S', -530, HOSP_HALL_Z1 - 8, 200);
     // ロビー（中央・x -340..680, z 0..1020）：ベンチと鉢植えの対、北の壁の額縁の対。重力 0° か 180°
     $g = $M['grav']['lobby'];
     $lobby = [-340, 680, 360];
@@ -597,28 +695,61 @@ function hosp_furnish(array &$M, array &$E, array &$C, Closure $rnd, Closure $fr
     foreach ([-200, hosp_mx(-200)] as $k => $x) {
         $C['render'][] = ['t' => 'proc', 'k' => 'frame', 'p' => [$x, 170, 8], 'ry' => 0.0, 'tilt' => $k ? -$t : $t, 'slot' => $s];
     }
-    // 診察室（東：x 2380..3060, z 0..680）・病室（z 680..1360）。出入口は西の壁の北半分なので、物は南半分（z ≥ 380）に置く
+    // 診察室（東：x 2380..3400, z 0..680）・病室（z 680..1360）。出入口は西の壁と東の壁の北半分なので、物は南半分（z ≥ 380）に置く
     foreach (['exam' => 0, 'ward' => 680] as $nm => $Z0) {
         $g = $M['grav'][$nm];
-        $room = [2380, 3060, 340];
+        $room = [2380, 3400, 340];
         $gt = deg2rad($g);
         if ($nm === 'exam') {
-            $place($E, 'bed', $room, $g, 2860, $Z0 + 520, M_PI / 2);
+            $place($E, 'bed', $room, $g, 2900, $Z0 + 520, M_PI / 2);
             $place($E, 'desk', $room, $g, 2530, $Z0 + 600, M_PI);
             $place($E, 'chair', $room, $g, 2530, $Z0 + 480, 0.0);
             $place($E, 'iv', $room, $g, 2700, $Z0 + 430, 0.0, true);
-            $place($E, 'cabinet', $room, $g, 3010, $Z0 + 600, -M_PI / 2);
+            $place($E, 'cabinet', $room, $g, 3240, $Z0 + 600, -M_PI / 2);
             $frame($E, 'N', 2780, $Z0 + 8, 170, $gt);
             $frame($E, 'S', 2580, $Z0 + 672, 170, $gt);
         } else {
             $place($E, 'bed', $room, $g, 2530, $Z0 + 520, M_PI / 2);
             $place($E, 'bed', $room, $g, 2840, $Z0 + 520, M_PI / 2);
+            $place($E, 'bed', $room, $g, 3150, $Z0 + 520, M_PI / 2);
             $place($E, 'iv', $room, $g, 2690, $Z0 + 420, 0.0, true);
-            $place($E, 'cabinet', $room, $g, 3010, $Z0 + 420, -M_PI / 2);
+            $place($E, 'cabinet', $room, $g, 3330, $Z0 + 420, -M_PI / 2);
             $frame($E, 'S', 2880, $Z0 + 672, 170, $gt);
             $frame($E, 'N', 2900, $Z0 + 8, 170, $gt);
         }
     }
+    // 翼の外側の大部屋の病棟（清潔な白・重力は普通）：東の壁に頭を向けたベッドの列と点滴台。出入口は西の壁
+    foreach ([[0, 1360], [1700, 3060]] as [$Z0, $Z1]) {
+        $room = [3740, 4760, 340];
+        for ($k = 0; $k < 4; $k++) {
+            $z = $Z0 + 170 + $k * (($Z1 - $Z0 - 340) / 3);
+            $place($E, 'bed', $room, 0, 4640, $z, -M_PI / 2);   // 頭（-z の板）を東の壁へ
+            if ($k < 3) {
+                $place($E, 'iv', $room, 0, 4700, $z + ($Z1 - $Z0 - 340) / 6, 0.0, true);
+            }
+        }
+        $place($E, 'cabinet', $room, 0, 3830, $Z1 - 40, M_PI);
+        $frame($E, 'N', 4250, $Z0 + 8, 170);
+        $frame($E, 'S', 4250, $Z1 - 8, 170);
+    }
+    // 南の病棟（x 2380..3400, z 3400..4420。出入口は北の壁の中央）：南の壁に頭を向けたベッド 3 台
+    foreach ([2530, 2890, 3250] as $bx) {
+        $place($E, 'bed', [2380, 3400, 340], 0, $bx, 4300, M_PI);   // 頭を南の壁へ
+    }
+    $place($E, 'plant', [2380, 3400, 340], 0, 2440, 3470, 0.0);
+    $frame($E, 'W', 2388, 3900, 170);
+    $frame($E, 'E', 3392, 3900, 170);
+    // 第 2 診察室（x 3740..4420, z 3400..4080。出入口は西の壁の北半分）
+    $room = [3740, 4420, 340];
+    $place($E, 'bed', $room, 0, 4190, 3900, M_PI / 2);
+    $place($E, 'desk', $room, 0, 3900, 3990, M_PI);
+    $place($E, 'chair', $room, 0, 3900, 3880, 0.0);
+    $place($E, 'iv', $room, 0, 4370, 3760, 0.0, true);
+    $frame($E, 'E', 4412, 3600, 170);
+    // 長い廊下・連絡廊下の額縁
+    $frame($E, 'E', 3732, 2900, 160);
+    $frame($E, 'W', 3408, 1530, 160);
+    $frame($E, 'S', 2550, 3392, 160);
 }
 
 function hosp_map_cell(int $seed, int $gx, int $gz): ?array
@@ -738,12 +869,16 @@ function hosp_generate_cell(int $seed, int $gx, int $gz): ?array
     }
     if ($kind === 'hall') {
         $extra['skyOpen'] = true;   // 天井は hr（帯・溝・中央）で描く
-        // 東西の壁の高いところにトンネルの出口
+        // 東西の壁の高いところにトンネルの出口。南の端（gz 13）にはねじれの廊下からの逆さの連絡通路の口
         $ez = $M['exitZ'];
         if (intdiv((int)$ez, HOSP_CS) === $gz && ($gx === 3 || $gx === -3)) {
             $dir = $gx > 0 ? 'E' : 'W';
             $u = ($ez - ($gz * HOSP_CS + HOSP_CS / 2)) / 100;
             $extra['holes'] = (object)[$dir => [$u - HOSP_DOOR_W / 200, $u + HOSP_DOOR_W / 200, HOSP_DOOR_Y0 / 100, HOSP_DOOR_Y1 / 100]];
+        }
+        if ($gz === intdiv(HOSP_HALL_Z1, HOSP_CS) - 1 && ($gx === 3 || $gx === -3)) {
+            $dir = $gx > 0 ? 'E' : 'W';
+            $extra['holes'] = (object)[$dir => [-1.5, 1.5, (HOSP_TW['cy'] - HOSP_TW['half']) / 100, HOSP_TOP3 / 100]];
         }
     }
     if ($room !== null && $kind === 'waiting' && $gz === 0 && ($gx === 3 || $gx === -3)) {

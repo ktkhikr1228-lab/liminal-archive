@@ -1243,6 +1243,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   const ladderMat = new THREE.MeshStandardMaterial({ color: 0xd9dee0, roughness: 0.3, metalness: 0.8 });
   // 歪な病院：物入れの中（薄暗い白）・縦穴の壁（奥ほど暗い）・扉の小窓（正解は明るい・落とし穴は真っ黒・物入れは薄暗い）・暗い受付
   const hospDimMat = new THREE.MeshStandardMaterial({ color: 0x8f9894, roughness: 0.9 });
+  // ねじれの廊下：床と壁の境目の巾木（くすんだ緑）と床の中央線。断面ごとに回るので、ねじれが目で追える
+  const twistBaseMat = new THREE.MeshStandardMaterial({ color: 0x5f7d72, roughness: 0.6 });
+  const twistLineMat = new THREE.MeshStandardMaterial({ color: 0x9fb8ae, roughness: 0.7 });
   const hospPitMat = new THREE.MeshStandardMaterial({ color: 0x6d7572, roughness: 0.95 });
   const hospWinMat = { exit: new THREE.MeshBasicMaterial({ color: 0xeaf6ff }), trap: new THREE.MeshBasicMaterial({ color: 0x010101 }),
     closet: new THREE.MeshBasicMaterial({ color: 0x5f6664 }) };
@@ -1726,6 +1729,75 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     return { ...f, x: f.x + ax * dir * room, z: f.z + az * dir * room };
   }
 
+  // ---- bed_white.glb（フレームだけ）の寝具：フレームの Box3 にぴったり収まる白いマットレス・枕・掛け布 ----
+  // テンプレート（GLB の root）に子として足すので、部品ごとの InstancedMesh（通常のベッド・目覚めのベッド・病院の 80 床と病室）すべてに効く。
+  // 寝台の面の高さはフレームの中央部（幅 70%・長さ 60%）の頂点の最高点（すのこ・スプリングの上面）、頭側は背の高い板のある端
+  const beddingMats = {
+    mattress: new THREE.MeshStandardMaterial({ name: "mattress", color: 0xf0eee8, roughness: 0.88, metalness: 0 }),
+    pillow: new THREE.MeshStandardMaterial({ name: "pillow", color: 0xf6f5f1, roughness: 0.9, metalness: 0 }),
+    blanket: new THREE.MeshStandardMaterial({ name: "blanket", color: 0xe7e5df, roughness: 0.92, metalness: 0 }),
+  };
+  // 角を半径 r で丸めた箱（puff > 0 なら縁ほど薄く膨らみを付ける：枕）
+  function softBoxGeo(w, h, d, r, sx = 6, sy = 2, sz = 10, puff = 0) {
+    let g = new THREE.BoxGeometry(w, h, d, sx, sy, sz);
+    g.deleteAttribute("normal");
+    g.deleteAttribute("uv");
+    g = mergeVertices(g);
+    const p = g.attributes.position, v = new THREE.Vector3(), c = new THREE.Vector3(), hx = w / 2 - r, hy = h / 2 - r, hz = d / 2 - r;
+    const cl = (a, m) => Math.max(-m, Math.min(m, a));
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      c.set(cl(v.x, hx), cl(v.y, hy), cl(v.z, hz));
+      v.sub(c);
+      if (v.lengthSq() > 1e-12) v.setLength(r);
+      v.add(c);
+      if (puff) v.y *= 1 - puff * Math.min(1, (v.x / (w / 2)) ** 2 + (v.z / (d / 2)) ** 2);
+      p.setXYZ(i, v.x, v.y, v.z);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
+  function addBedding(root) {
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3()), v = new THREE.Vector3();
+    let support = -Infinity, headTall = -Infinity, footTall = -Infinity;
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        const fx = (v.x - ctr.x) / size.x, fz = (v.z - ctr.z) / size.z;
+        if (Math.abs(fx) < 0.35 && Math.abs(fz) < 0.3) support = Math.max(support, v.y);
+        if (fz < -0.45) headTall = Math.max(headTall, v.y);
+        if (fz > 0.45) footTall = Math.max(footTall, v.y);
+      }
+    });
+    if (!Number.isFinite(support)) support = box.min.y + size.y * 0.4;
+    const hz = headTall >= footTall ? -1 : 1;                       // 頭側の向き（z）
+    const mw = size.x - 0.06, ml = size.z * 0.85, mh = 0.17;        // マットレス：側枠の内側・頭板と足板の間
+    const top = support + mh;
+    const add = (geo, mat, x, y, z) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      root.add(mesh);
+    };
+    add(softBoxGeo(mw, mh, ml, 0.045, 8, 3, 14), beddingMats.mattress, ctr.x, support + mh / 2, ctr.z);
+    // 枕（頭側の端から 6cm）
+    const pw = mw * 0.64, pd = 0.36, ph = 0.13;
+    add(softBoxGeo(pw, ph, pd, 0.05, 8, 3, 6, 0.55), beddingMats.pillow, ctr.x, top + ph / 2 - 0.015, ctr.z + hz * (ml / 2 - pd / 2 - 0.06));
+    // 掛け布：足側から長さの 62%。上面（3cm）と、両脇・足元に 15cm 垂れる耳。頭側の端は折り返し（厚み 5cm・幅 16cm）
+    const bl = ml * 0.62 + 0.03, bw = mw + 0.05, bz = ctr.z - hz * (ml / 2 - bl / 2 + 0.03), drop = 0.15;
+    const parts = [
+      softBoxGeo(bw, 0.03, bl, 0.012, 6, 1, 10).translate(0, 0.015, 0),
+      ...[-1, 1].map((sd) => softBoxGeo(0.02, drop, bl, 0.008, 1, 2, 10).translate(sd * (bw / 2 - 0.01), -drop / 2 + 0.03, 0)),
+      softBoxGeo(bw, drop, 0.02, 0.008, 6, 2, 1).translate(0, -drop / 2 + 0.03, -hz * (bl / 2 - 0.01)),
+      softBoxGeo(bw - 0.01, 0.05, 0.16, 0.02, 6, 2, 3).translate(0, 0.03, hz * (bl / 2 - 0.08)),
+    ];
+    add(mergeGeometries(parts, false), beddingMats.blanket, ctr.x, top, bz);
+    parts.forEach((g) => g.dispose());
+  }
+
   // ---- 什器：種類ごとに 1 回だけ読み込み、部品（マテリアル）ごとの InstancedMesh で全台を描く ----
   // assets/models/ にある GLB（index.php が一覧を渡す）を FURN_SRC の順に試し、無ければローポリの手続き家具（PROC）を
   // 同じ仕組みで描く。台数が増えても draw call は種類ごとの部品数のまま。アンカー（Group）は位置・向き・拡縮だけを持つ
@@ -1752,6 +1824,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       }
     };
     const use = (root, from) => {
+      if (label === "bed" && from !== "procedural") addBedding(root);
       root.updateMatrixWorld(true);
       const list = [];
       root.traverse((o) => {
@@ -3062,6 +3135,72 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         bakeInto(group, sub);
       }
     };
+    // ---- ねじれの廊下：進み具合 t（z）での上方向 u = upA·cos(t·90°) + upB·sin(t·90°)、横方向 s（u を z 軸まわりに +90°）。
+    // 床（-u 側）・天井（+u 側）・左右の壁（±s 側）・巾木・床の中央線は、断面の向きを 2n 段でなめらかにつないだねじれ面（内向きの面）。
+    // 天井の照明は n 枚の断面ごとに回した箱。当たり判定はサーバーの hbox（n 枚の断面ごとの回転した箱、継ぎ目のずれは端で 7cm 以内）----
+    const buildTwist = (it) => {
+      const cx = it.c[0] * PX, cy = it.c[1] * PX, z0 = it.z[0] * PX, z1 = it.z[1] * PX, n = it.n, hf = it.half * PX, seg = (z1 - z0) / n;
+      const rows = n * 2, cols = 6;
+      const frameAt = (t) => {
+        const a = t * Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a);
+        const ux = it.upA[0] * ca + it.upB[0] * sa, uy = it.upA[1] * ca + it.upB[1] * sa;
+        return [ux, uy, -uy, ux];
+      };
+      // 面：中心からの距離 off（u 方向 du・s 方向 ds の単位）に置き、幅方向 w（u か s）に [wa, wb] だけ張る。inward：内向きの法線の符号
+      const surface = (mat, du, ds, wu, ws, wa, wb, flip) => {
+        const pos = [], uv = [], idx = [];
+        for (let i = 0; i <= rows; i++) {
+          const t = i / rows, [ux, uy, sx, sy] = frameAt(t), z = z0 + (z1 - z0) * t;
+          for (let j = 0; j <= cols; j++) {
+            const w = wa + ((wb - wa) * j) / cols;
+            const ox = ux * du + sx * ds + (ux * wu + sx * ws) * w, oy = uy * du + sy * ds + (uy * wu + sy * ws) * w;
+            pos.push(cx + ox, cy + oy, z);
+            uv.push(w / 1.7, z / 1.7);
+          }
+        }
+        for (let i = 0; i < rows; i++) {
+          for (let j = 0; j < cols; j++) {
+            const a = i * (cols + 1) + j, b = a + 1, c2 = a + cols + 1, d = c2 + 1;
+            if (flip) idx.push(a, c2, b, b, c2, d);
+            else idx.push(a, b, c2, b, d, c2);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+        g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+        g.setIndex(idx);
+        g.computeVertexNormals();
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.userData.keepUV = true;
+        group.add(mesh);
+      };
+      // 床（法線 +u）・天井（-u）・+s の壁（-s）・-s の壁（+s）
+      surface(m.floor, -hf, 0, 0, 1, -hf, hf, false);
+      surface(m.ceil, hf, 0, 0, 1, -hf, hf, true);
+      surface(m.wall, 0, hf, 1, 0, -hf, hf, false);
+      surface(m.wall, 0, -hf, 1, 0, -hf, hf, true);
+      surface(twistBaseMat, 0, hf - 0.008, 1, 0, -hf, -hf + 0.1, false);       // 巾木
+      surface(twistBaseMat, 0, -hf + 0.008, 1, 0, -hf, -hf + 0.1, true);
+      surface(twistLineMat, -hf + 0.004, 0, 0, 1, -0.04, 0.04, false);         // 床の中央線
+      for (let k = 0; k < n; k++) {
+        const a = ((k + 0.5) / n) * Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a);
+        const ux = it.upA[0] * ca + it.upB[0] * sa, uy = it.upA[1] * ca + it.upB[1] * sa, sx = -uy, sy = ux, ang = Math.atan2(uy, ux);
+        const zc = z0 + (k + 0.5) * seg, L = seg + 0.012;
+        // du / ds：u・s 方向の中心のずれ、hu / hs：u・s 方向の大きさ（m）
+        const piece = (mat, du, ds, hu, hs, len = L, dz = 0) => {
+          const b = new THREE.Mesh(unitBox, mat);
+          b.scale.set(hu, hs, len);
+          b.position.set(cx + ux * du + sx * ds, cy + uy * du + sy * ds, zc + dz);
+          b.rotation.z = ang;
+          group.add(b);
+          return b;
+        };
+        if (k % 3 === 1) {
+          piece(k === 10 ? m.lightBad : m.light, hf - 0.02, 0, 0.03, 0.42, 0.42);
+          if (k % 6 === 1) addLight(cx + ux * (hf - 0.12), cy + uy * (hf - 0.12), zc, BIOMES.hospital.light, 0.5, k === 7);
+        }
+      }
+    };
     // ---- 歪な病院：サーバーが cm で渡す箱（hr）・物（ベッド・額縁・受付・ベンチ・エレベーター）・扉の廊下の扉（hd） ----
     const hospItems = () => {
       const HM = { wall: m.wall, floor: m.floor, ceil: m.ceil, dark: darkOpeningMat, black: blackMat, dim: hospDimMat, pit: hospPitMat, rail: hallRailMat };
@@ -3083,11 +3222,13 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           addBox(group, HM[it.m] || m.wall, b0 - a0, b1 - a1, b2 - a2, (a0 + b0) / 2, (a1 + b1) / 2, (a2 + b2) / 2);
           continue;
         }
+        if (it.t === "twist") { buildTwist(it); continue; }
         const p = P(it.p);
         if (it.t === "light") {
-          const [pw, pd] = (it.panel || [60, 60]).map((v) => v * PX);
-          addBox(group, it.bad ? m.lightBad : m.light, pw, 0.04, pd, p.x, p.y + 0.02, p.z);
-          addLight(p.x, p.y - 0.06, p.z, BIOMES.hospital.light, it.k ?? 1, !!it.bad);
+          // flip：逆さの通路の「天井」（下側の面）に上向きで付く照明
+          const [pw, pd] = (it.panel || [60, 60]).map((v) => v * PX), fl = it.flip ? -1 : 1;
+          addBox(group, it.bad ? m.lightBad : m.light, pw, 0.04, pd, p.x, p.y + 0.02 * fl, p.z);
+          addLight(p.x, p.y - 0.06 * fl, p.z, BIOMES.hospital.light, it.k ?? 1, !!it.bad);
           continue;
         }
         const q = qOf(it);

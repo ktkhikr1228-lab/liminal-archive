@@ -926,7 +926,29 @@ import { createWorld, STAIR } from "./three_world.js";
 
   // ---- 病院：重力の切り替えゾーン（hz）と落下ワープ（hw） ----
   // ゾーン：足元が箱の中、今の目標の上方向が from、move があればその向きへ歩いているとき → up へ回す。snapZ は穴の中央へ寄せる
-  let zoneFired = 0, lastZone = null;
+  let zoneFired = 0, lastZone = null, twistT = null;
+  // ねじれの廊下：筒の中では進み具合 t（z）に合わせて上方向を upA → upB（90° → 180°）へ連続して回す。
+  // 目標の上方向がこの t の向きから 40° 以上ずれている（落下中・別の面に立っている）ときは触らない。
+  // 筒の中では体も筒の軸 c のまわりに同じ角度だけ回す（床と一緒に回るので、軸から横にずれて歩いても足元が浮き沈みしない）
+  function twistGravity(z) {
+    if (!inBox(z.b, camX, posY, camZ)) return;
+    const T = z.twist, t = Math.min(1, Math.max(0, (camZ - T.z0) / (T.z1 - T.z0)));
+    const a = (t * Math.PI) / 2, ca = Math.cos(a), sa = Math.sin(a);
+    const ux = T.upA[0] * ca + T.upB[0] * sa, uy = T.upA[1] * ca + T.upB[1] * sa, uz = T.upA[2] * ca + T.upB[2] * sa;
+    const d = ux * targetUp.x + uy * targetUp.y + uz * targetUp.z;
+    if (d < 0.766) return;
+    twistT = t;
+    if (d >= 0.9999995) return;
+    if (T.c && camZ >= T.z0 && camZ <= T.z1) {
+      // 古い上方向 → 新しい上方向の z 軸まわりの角度で、足元を軸のまわりに回す
+      const da = Math.atan2(uy, ux) - Math.atan2(targetUp.y, targetUp.x), cd = Math.cos(da), sd = Math.sin(da);
+      const rx = camX - T.c[0], ry = posY - T.c[1];
+      camX = T.c[0] + rx * cd - ry * sd;
+      posY = T.c[1] + rx * sd + ry * cd;
+    }
+    setGravityUp(ux, uy, uz);
+    airT = 0;
+  }
   const inBox = (b, x, y, z) => x >= b[0] && x <= b[3] && y >= b[1] && y <= b[4] && z >= b[2] && z <= b[5];
   function checkHospZones(mx, my, mz) {
     const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
@@ -938,6 +960,7 @@ import { createWorld, STAIR } from "./three_world.js";
           if (inBox(w, camX, posY, camZ) && phase === "play") { startTransition("fall"); return; }
         }
         for (const z of c?.hz || []) {
+          if (z.twist) { twistGravity(z); continue; }
           if (z.from[0] * targetUp.x + z.from[1] * targetUp.y + z.from[2] * targetUp.z < 0.999) continue;
           if (!inBox(z.b, camX, posY, camZ)) continue;
           if (z.move && !(ml > 0.01 && (mx * z.move[0] + my * z.move[1] + mz * z.move[2]) / ml > 0.5)) continue;
@@ -2097,7 +2120,7 @@ import { createWorld, STAIR } from "./three_world.js";
         return n;
       })(), groundN: groundN.toArray().map((v) => +v.toFixed(3)), slide: slideRide ? { s: Math.round(slideRide.s), total: Math.round(slideRide.total), v: Math.round(slideRide.v), tunnel: !!slideRide.inTunnel } : null }),
     // 病院：重力ゾーンの発火数・最後のゾーン・当たり判定の押し出し回数・開けた扉
-    hosp: () => ({ zoneFired, lastZone, gravHits, doorsOpen: [...hospDoorOpen], boxesNear: gravBoxes().length, classicOK: classicOK() }),
+    hosp: () => ({ zoneFired, lastZone, twistT, up: targetUp.toArray().map((v) => +v.toFixed(4)), playerUp: playerUp.toArray().map((v) => +v.toFixed(4)), gravHits, doorsOpen: [...hospDoorOpen], boxesNear: gravBoxes().length, classicOK: classicOK() }),
   };
 
   requestAnimationFrame(loop);
