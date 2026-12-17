@@ -85,12 +85,12 @@ const BIOMES = {
   pool:      { hemiSky: 0xdbeef2, hemiGround: 0x9fc6cf, floor: 0xcfdbe0, wall: 0xcfdbe0, ceil: 0xf3f8f8, light: 0xe4f6fa, fog: 0x6f969e, hemi: 0.18, lightK: 0.35, panelK: 0.45, tex: "pool", fogNear: 18, fogFar: 46 },
   reservoir: { hemiSky: 0xb9c4c6, hemiGround: 0x3d4344, floor: 0x8a8781, wall: 0x9a978f, ceil: 0x5e5b55, light: 0xdfe9ea, fog: 0x242b2d, hemi: 0.34, tex: "reservoir", fogNear: 24, fogFar: 38 },
   hospital:  { hemiSky: 0xeef4f2, hemiGround: 0x8a968f, floor: 0xd2dbd4, wall: 0xffffff, ceil: 0xeef1ee, light: 0xe8f4ff, fog: 0x283030, hemi: 0.4, tex: "hospital" },
-  culdesac:  { hemiSky: 0x1a2238, hemiGround: 0x1a1812, floor: 0x55565a, wall: 0x9c8a72, ceil: 0x1f2937, light: 0xffc98a, fog: 0x0a0d15, outdoor: true, hemi: 0.2, tex: "culdesac", sky: [0x01020a, 0x10141f], fogFar: 42 },
   cab:       { floor: 0x2b2b2b, wall: 0xc9ccd0, ceil: 0xb9bcbf, light: 0xf4f1e6, fog: 0x5e5749, hemi: 0.5, tex: "cab" },
   // スタートの地下倉庫（閉店後のスーパー）：コンクリート・ブロック壁・冷たい蛍光灯
   warehouse: { floor: 0x8d8b86, wall: 0xa7a59f, ceil: 0x4a4945, light: 0xdfe7ea, fog: 0x17191a },
   parking:   { hemiSky: 0x2a3040, hemiGround: 0x3a2a1a, floor: 0x77787b, wall: 0x8a8c90, ceil: 0x1f2937, light: 0xffa24a, fog: 0x1a1410, outdoor: true, hemi: 0.34, tex: "parking", sky: [0x020308, 0x2a1d12], fogNear: 14, fogFar: 78 },
-  dreamcore: { hemiSky: 0xd6ebff, hemiGround: 0x7fae5a, floor: 0x8fd16a, wall: 0xf4f6f8, ceil: 0xe2e8f0, light: 0xffffff, fog: 0xd4eaf8, outdoor: true, hemi: 1.45, tex: "dreamcore", sky: [0x2f7be0, 0xd6ecfb], clouds: true, fogNear: 16, fogFar: 42 },
+  // 明るい独立家屋の通り → 平野：空・太陽・霧は updateDaylight が時刻と Open-Meteo の天気で毎フレーム決める（ここは初期値）
+  plain:     { hemiSky: 0xd2e4ff, hemiGround: 0x5c7a3c, floor: 0x7fbf5a, wall: 0xf2efe6, ceil: 0xe8e4da, light: 0xfff1b8, fog: 0xc2dcf4, outdoor: true, hemi: 0.95, tex: "plain", sky: [0x2f72d4, 0xc2dcf4], fogNear: 45, fogFar: 175 },
 };
 
 // ---- 手続き生成テクスチャ（タイル目地・壁紙の縦縞） ----
@@ -642,8 +642,7 @@ const AREA_TEX = {
   reservoir: { floor: [concreteTex, 3.0, 0.7], wall: [concreteTex, 2.6, 0.85], ceil: [concreteTex, 4.0, 0.95] },
   hospital:  { floor: [linoleumTex, 0.6, 0.45], wall: [hospWallTex, 3.0, 0.8], ceil: [gridTexA, 0.6, 0.95] },
   parking:   { floor: [asphaltTex, 3.0, 0.9], wall: [concreteTex, 2.0, 0.9], ceil: [concreteTex, 3.0, 0.9] },
-  dreamcore: { floor: [grassTex, 2.0, 0.95], wall: [concreteTex, 2.0, 0.6], ceil: [concreteTex, 3.0, 0.9] },
-  culdesac:  { floor: [asphaltTex, 3.0, 0.9], wall: [fenceTex, 1.2, 0.85], ceil: [concreteTex, 3.0, 0.9] },
+  plain:     { floor: [grassTex, 2.0, 0.95], wall: [concreteTex, 2.0, 0.6], ceil: [concreteTex, 3.0, 0.9] },
   cab:       { floor: [concreteTex, 1.2, 0.8], wall: [steelTex, 1.0, 0.35, 0.6], ceil: [steelTex, 1.0, 0.4, 0.5] },
 };
 function gridTexA(aniso) { return gridTex(1, 6, aniso); }
@@ -1701,56 +1700,6 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   // 塗装鋼の扉枠と扉（宙に浮いた扉・低い扉など）
   const doorFrameMat = addHeightFog(new THREE.MeshStandardMaterial({ color: 0xb4afa5, roughness: 0.6, metalness: 0.2 }));
   const doorLeafMat = addHeightFog(new THREE.MeshStandardMaterial({ color: 0x6c7266, roughness: 0.5, metalness: 0.3 }));
-  // 夜の袋小路の家（どれも同じ形）：道に面した 2 階建て。tv の家だけ 1 階の窓のカーテン越しにテレビの青い光
-  const roofGeo = (() => {
-    const W = 7.4, D = 8.1, H = 2.2;
-    const sh = new THREE.Shape([new THREE.Vector2(-D / 2, 0), new THREE.Vector2(D / 2, 0), new THREE.Vector2(0, H)]);
-    const g = new THREE.ExtrudeGeometry(sh, { depth: W, bevelEnabled: false });
-    g.translate(0, 0, -W / 2);
-    g.rotateY(Math.PI / 2);
-    const ix = mergeVertices(g);
-    g.dispose();
-    return ix;
-  })();
-  function addHouse(group, c, addLight) {
-    const x0 = c.gx * CS, z0 = c.gz * CS;
-    const dir = c.house?.dir || "W", tv = !!c.house?.tv;
-    const W = 7.0, D = 7.5, H = 5.0, yard = 1.6;
-    let hx = x0 + CS / 2, hz = z0 + CS, ry = 0;
-    if (dir === "W") { hx = x0 - yard - D / 2; ry = Math.PI / 2; }
-    else if (dir === "E") { hx = x0 + CS + yard + D / 2; ry = -Math.PI / 2; }
-    else { hz = z0 - yard - D / 2; }
-    const sub = new THREE.Group();
-    subBox(sub, M.houseWall, W, H, D, 0, H / 2, 0);
-    subBox(sub, M.trim, W + 0.1, 0.12, D + 0.1, 0, 0.06, 0);
-    const roof = new THREE.Mesh(roofGeo, M.roof);
-    roof.position.set(0, H, 0);
-    sub.add(roof);
-    const f = D / 2 + 0.03;
-    subBox(sub, M.door, 1.0, 2.1, 0.08, -1.7, 1.05, f);
-    subBox(sub, M.trim, 1.2, 0.1, 0.1, -1.7, 2.15, f);
-    subBox(sub, M.roof, 1.8, 0.08, 1.0, -1.7, 2.55, f + 0.45);
-    subBox(sub, M.porch, 0.16, 0.22, 0.08, -0.95, 2.1, f + 0.02);
-    const win = (u, y, lit) => {
-      subBox(sub, M.trim, 1.5, 1.2, 0.06, u, y, f);
-      subBox(sub, lit ? curtainLitMat : M.glassDark, 1.32, 1.02, 0.03, u, y, f + 0.035);
-      subBox(sub, M.trim, 0.05, 1.02, 0.05, u, y, f + 0.05);
-    };
-    win(1.6, 1.5, tv);
-    win(-1.6, 3.6, false);
-    win(1.6, 3.6, false);
-    subBox(sub, M.darkSteel, 0.06, 1.1, 0.06, 2.6, 0.55, D / 2 + yard - 0.3);   // 郵便受け
-    subBox(sub, M.darkSteel, 0.36, 0.24, 0.5, 2.6, 1.2, D / 2 + yard - 0.3);
-    sub.position.set(hx, 0, hz);
-    sub.rotation.y = ry;
-    bakeInto(group, sub);
-    const co = Math.cos(ry), si = Math.sin(ry);
-    const at = (u, v, y) => new THREE.Vector3(hx + u * co + v * si, y, hz - u * si + v * co);
-    const pl = at(-0.95, f + 0.4, 2.05);
-    addLight(pl.x, pl.y, pl.z, 0xffc98a, 0.45);
-    if (tv) { const tl = at(1.6, f + 0.6, 1.5); addLight(tl.x, tl.y, tl.z, 0x5d8cff, 0.6); }
-  }
-
   // 壁の内側（セル中心側）の位置と、壁から部屋へ向く回転
   function wallFrame(c, side, inset) {
     const x0 = c.gx * CS, z0 = c.gz * CS, cx = x0 + CS / 2, cz = z0 + CS / 2;
@@ -2076,7 +2025,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   }
   function setRainCover(rects) { rainCover = rects || []; }
   function animateRain(dt) {
-    const on = rainLevel > 0 && currentBiome === "parking";
+    const on = rainLevel > 0 && (currentBiome === "parking" || currentBiome === "plain");
     rain.visible = on;
     if (!on) { rainShown = 0; return; }
     rainT += dt;
@@ -2429,6 +2378,477 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     }
     for (let i = 0; i < Math.min(B.w, 2); i++) addBox(group, grateMat, 1.2, 0.04, 1.2, B.x * CS + (i + 0.5) * CS * (B.w / 2), top - 0.03, z0 + D / 2);
   }
+  // ==== plain：明るい独立家屋の通り → ほぼ無限の平野。68m のチャンク（app.js が 5×5 だけ読む）を 1 つのグループにして展開する ====
+  // 箱は局所 cm（サーバーの plain_map.php）。地形は 4.25m 格子の頂点の高さ、道路の白線・柵・家・給水塔・エレベーター・縦穴・扉
+  const plainGrassTex = canvasTexture(512, 512, (g, w, h) => {
+    const rnd = seeded(41);
+    g.fillStyle = "#6fa646"; g.fillRect(0, 0, w, h);
+    // 端をまたぐものは反対側にも描いて、継ぎ目のないタイルにする（3m ごとの格子模様を出さない）
+    const wrap = (x, y, r, fn) => {
+      for (const ox of [0, -w, w]) for (const oy of [0, -h, h]) {
+        if ((ox && (x + ox < -r || x + ox > w + r)) || (oy && (y + oy < -r || y + oy > h + r))) continue;
+        fn(x + ox, y + oy);
+      }
+    };
+    for (let i = 0; i < 260; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 20 + rnd() * 70;
+      const c = rnd() < 0.5 ? "rgba(52,96,30,0.22)" : "rgba(150,196,84,0.2)";
+      wrap(x, y, r, (px, py) => {
+        const gr = g.createRadialGradient(px, py, 0, px, py, r);
+        gr.addColorStop(0, c); gr.addColorStop(1, "rgba(0,0,0,0)");
+        g.fillStyle = gr; g.fillRect(px - r, py - r, r * 2, r * 2);
+      });
+    }
+    for (let i = 0; i < 22000; i++) {
+      const x = rnd() * w, y = rnd() * h, l = 3 + rnd() * 7;
+      g.strokeStyle = rnd() < 0.55 ? `rgba(${40 + rnd() * 30 | 0},${90 + rnd() * 50 | 0},${22 + rnd() * 20 | 0},0.5)` : `rgba(${140 + rnd() * 50 | 0},${190 + rnd() * 40 | 0},${80 + rnd() * 40 | 0},0.38)`;
+      g.lineWidth = 1 + rnd() * 0.8;
+      const dx = (rnd() - 0.5) * 3;
+      wrap(x, y, 12, (px, py) => { g.beginPath(); g.moveTo(px, py); g.lineTo(px + dx, py - l); g.stroke(); });
+    }
+  }, 1, 1, maxAniso);
+  const sidingTex = canvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = "#f1ece2"; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 16) { g.fillStyle = "rgba(90,80,60,0.16)"; g.fillRect(0, y, w, 2); g.fillStyle = "rgba(255,255,255,0.35)"; g.fillRect(0, y + 2, w, 1); }
+    speckle(g, w, h, 0.04, 2500);
+  }, 1, 1, maxAniso);
+  const woodTex = canvasTexture(256, 256, (g, w, h) => {
+    const rnd = seeded(17);
+    g.fillStyle = "#a57a4f"; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 32) { g.fillStyle = `rgba(${60 + rnd() * 30 | 0},40,20,0.25)`; g.fillRect(0, y, w, 1); }
+    for (let i = 0; i < 500; i++) { g.fillStyle = "rgba(70,45,25,0.12)"; g.fillRect(rnd() * w, rnd() * h, 20 + rnd() * 60, 1); }
+  }, 1, 1, maxAniso);
+  const pstd = (color, extra = {}, tile = 0) => {
+    const m = new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0, ...extra });
+    if (tile) m.userData.tile = tile;
+    return m;
+  };
+  const concP = concreteTex(maxAniso), asphP = asphaltTex(maxAniso);
+  const PM = {
+    grass: new THREE.MeshStandardMaterial({ map: plainGrassTex, vertexColors: true, roughness: 0.96 }),
+    road: new THREE.MeshStandardMaterial({ map: asphP, color: 0xaeafb2, roughness: 0.9 }),
+    lawn: pstd(0xffffff, { map: plainGrassTex, roughness: 0.96 }, 3),
+    asph: pstd(0xaeafb2, { map: asphP, roughness: 0.9 }, 4),
+    paint: new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    fence: pstd(0xf6f6f2, { roughness: 0.55 }),
+    curb: pstd(0xc9c6bf, { map: concP, roughness: 0.85 }, 2),
+    conc: pstd(0xc4c1ba, { map: concP, roughness: 0.88 }, 2),
+    plinth: pstd(0xb9b5ad, { map: concP, roughness: 0.9 }, 2),
+    wallc: pstd(0xe2ded6, { map: concP, roughness: 0.85 }, 3),
+    rock: pstd(0x4a4540, { map: concP, roughness: 1, side: THREE.DoubleSide }, 3),
+    siding: pstd(0xffffff, { map: sidingTex, roughness: 0.7 }, 2),
+    siding2: pstd(0xdfe6e8, { map: sidingTex, roughness: 0.7 }, 2),
+    wallin: pstd(0xf2ede2, { roughness: 0.9 }),
+    floorwood: pstd(0xffffff, { map: woodTex, roughness: 0.6 }, 1.6),
+    wood: pstd(0xd9b48a, { map: woodTex, roughness: 0.65 }, 1.2),
+    darkwood: pstd(0x5a3d26, { map: woodTex, roughness: 0.8 }, 1.2),
+    trim: pstd(0xf7f5ef, { roughness: 0.5 }),
+    roof: pstd(0x5d4a40, { roughness: 0.75 }),
+    roof2: pstd(0x46525c, { roughness: 0.7 }),
+    door: pstd(0x6e4a30, { roughness: 0.6 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0xbfd6e4, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.22, depthWrite: false }),
+    glassd: pstd(0x26323c, { roughness: 0.12, metalness: 0.55 }),
+    glassd2: pstd(0x2e3a44, { roughness: 0.1, metalness: 0.5 }),
+    steel: pstd(0x7e868c, { roughness: 0.35, metalness: 0.7 }),
+    steeld: pstd(0xb4b9bd, { roughness: 0.3, metalness: 0.75 }),
+    steelframe: pstd(0x4b5054, { roughness: 0.4, metalness: 0.6 }),
+    frame: pstd(0x9aa0a5, { roughness: 0.35, metalness: 0.6 }),
+    knob: pstd(0xc7a55a, { roughness: 0.3, metalness: 0.9 }),
+    metal: pstd(0x9aa1a7, { roughness: 0.45, metalness: 0.6 }),
+    tank: pstd(0xe6e3dc, { roughness: 0.4, metalness: 0.35 }),
+    tank2: pstd(0xb8bcc0, { roughness: 0.4, metalness: 0.5 }),
+    elev: pstd(0xd5d8da, { roughness: 0.3, metalness: 0.55 }),
+    gateframe: pstd(0x5e6266, { roughness: 0.4, metalness: 0.6 }),
+    pole: pstd(0x8f8a80, { map: concP, roughness: 0.85 }, 2),
+    dark: pstd(0x1c1d1f, { roughness: 0.9 }),
+    black: new THREE.MeshBasicMaterial({ color: 0x000000, fog: false }),
+    shaft: pstd(0x2c2925, { map: concP, roughness: 1, side: THREE.DoubleSide }, 3),
+    indicator: indicatorMat,
+    btn: elevBtnMat,
+  };
+  const PLAIN_UV = { cx: 0, cz: 0, rot: 0, off: 0 };
+  const plainMat = (m) => {
+    if (PM[m]) return PM[m];
+    const lm = matsFor("lobby");
+    return { lobbywall: lm.wall, carpet: lm.floor, lobbyceil: lm.ceil, panel: lm.light }[m] || PM.wallin;
+  };
+
+  // 太陽（影つき、プレイヤーのまわり 90m 四方）と、時刻・天気で塗る空
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const sun = new THREE.DirectionalLight(0xffffff, 0);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 320 });
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.04;
+  sun.visible = false;
+  scene.add(sun, sun.target);
+  const plainSkyMat = new THREE.ShaderMaterial({
+    uniforms: {
+      sunDir: { value: new THREE.Vector3(0, 1, 0) }, zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() },
+      ground: { value: new THREE.Color() }, sunCol: { value: new THREE.Color() }, cloudCol: { value: new THREE.Color(1, 1, 1) },
+      cloudK: { value: 0.2 }, uTime: { value: 0 },
+    },
+    vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader: `uniform vec3 sunDir; uniform vec3 zenith; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sunCol; uniform vec3 cloudCol;
+      uniform float cloudK; uniform float uTime; varying vec3 vP;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
+      float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 1.7; a *= 0.5; } return s; }
+      void main(){
+        vec3 d = normalize(vP);
+        float up = max(d.y, 0.0);
+        vec3 c = mix(horizon, zenith, pow(up, 0.45));
+        if (d.y < 0.0) c = mix(horizon, ground, smoothstep(0.0, 0.3, -d.y));
+        float sd = max(dot(d, sunDir), 0.0);
+        c += sunCol * (smoothstep(0.9994, 0.9998, sd) * 6.0 + pow(sd, 90.0) * 0.5 + pow(sd, 7.0) * 0.12);
+        if (d.y > 0.0) {
+          vec2 uv = d.xz / (d.y + 0.12) * 1.4 + vec2(uTime * 0.006, uTime * 0.0025);
+          float n = fbm(uv);
+          float cov = smoothstep(0.6 - cloudK * 0.4, 0.92 - cloudK * 0.28, n) * smoothstep(0.0, 0.16, d.y);
+          vec3 cc = cloudCol * (0.78 + 0.3 * fbm(uv * 2.4 + 7.0)) + sunCol * pow(sd, 6.0) * 0.3;
+          c = mix(c, cc, cov * 0.94);
+        }
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+    side: THREE.BackSide, depthWrite: false, fog: false,
+  });
+  // 時刻の鍵：[t, 太陽の高度°, 方位°（東 90・南 180）, 太陽の色, 強さ, 天頂, 地平, 環境光の空, 地面, 環境光の強さ]。真っ暗にはならない
+  const DAY_KEYS = [
+    [0.00, 9, 80, 0xffd6a8, 2.3, 0x4f86c9, 0xf3dcc2, 0xc4d8ef, 0x5b6a3a, 0.8],
+    [0.22, 62, 170, 0xfff4e2, 3.3, 0x2f72d4, 0xc2dcf4, 0xd2e4ff, 0x5c7a3c, 1.0],
+    [0.50, 12, 250, 0xffb36b, 2.7, 0x4878c0, 0xffcf96, 0xf2d6b4, 0x6a6638, 0.85],
+    [0.70, 3, 283, 0xff9c7c, 1.6, 0x5a6db5, 0xf7b8a4, 0xdcc4d8, 0x4f5a3a, 0.78],
+    [0.86, 4, 400, 0xffc4a6, 1.5, 0x6585c2, 0xf0cbbb, 0xd4d4e6, 0x55603c, 0.78],
+    [1.00, 9, 440, 0xffd6a8, 2.3, 0x4f86c9, 0xf3dcc2, 0xc4d8ef, 0x5b6a3a, 0.8],
+  ];
+  const WEATHER_DAY = {
+    clear: { sun: 1, cloud: 0.2, grey: 0, fog: [45, 175] }, cloudy: { sun: 0.45, cloud: 0.8, grey: 0.35, fog: [40, 165] },
+    rain: { sun: 0.2, cloud: 1, grey: 0.62, fog: [25, 120] }, storm: { sun: 0.12, cloud: 1, grey: 0.78, fog: [18, 92] },
+    fog: { sun: 0.38, cloud: 0.6, grey: 0.5, fog: [8, 55] },
+  };
+  const DAY_CYCLE = 1200;   // 朝 → 真昼 → 黄金の夕方 → 明るい薄暮 → 朝 を 20 分で一巡
+  const PLAIN_FAR = 300;
+  let weatherName = "clear", dayOffset = null, dayNow = 0;
+  // 実際の時刻から一巡の位置へ（5 時 = 朝、12 時 = 真昼、17 時 = 黄金の夕方、19 時半 = 明るい薄暮、夜は薄暮 → 夜明け）
+  function realDayT() {
+    const d = new Date(), h = d.getHours() + d.getMinutes() / 60;
+    if (h >= 5 && h < 12) return ((h - 5) / 7) * 0.22;
+    if (h >= 12 && h < 17) return 0.22 + ((h - 12) / 5) * 0.28;
+    if (h >= 17 && h < 19.5) return 0.5 + ((h - 17) / 2.5) * 0.2;
+    const hh = h >= 19.5 ? h - 19.5 : h + 4.5;
+    return 0.7 + (hh / 9.5) * 0.3;
+  }
+  const dayT = (now) => {
+    if (dayOffset === null) dayOffset = realDayT() - now / 1000 / DAY_CYCLE;
+    return (((dayOffset + now / 1000 / DAY_CYCLE) % 1) + 1) % 1;
+  };
+  function setPlainTime(t) { dayOffset = t - performance.now() / 1000 / DAY_CYCLE; }
+  const _cA = new THREE.Color(), _cB = new THREE.Color(), _grey = new THREE.Color(0xb7bdc3), _greyZ = new THREE.Color(0x8e98a3);
+  const lerpHex = (out, a, b, k) => out.set(a).lerp(_cB.set(b), k);
+  const _warmSky = new THREE.Color(0xf6ecc8), _warmGround = new THREE.Color(0xb59a62);
+  let indoorK = 0, dtDay = 0, lastDayNow = 0;
+  const dayState = { t: 0, elev: 0, sunI: 0, hemiI: 0, weather: "clear", far: 0 };
+  function updateDaylight(now) {
+    const on = currentBiome === "plain";
+    if (!on) {
+      if (sun.visible) {
+        sun.visible = false;
+        sky.material = skyMat;
+        camera.far = CAMERA_FAR;
+        camera.updateProjectionMatrix();
+      }
+      return;
+    }
+    if (!sun.visible || sky.material !== plainSkyMat) {
+      sun.visible = true;
+      sky.material = plainSkyMat;
+      sky.visible = true;
+      camera.far = PLAIN_FAR;
+      camera.updateProjectionMatrix();
+    }
+    dtDay = lastDayNow ? Math.min(0.25, (now - lastDayNow) / 1000) : 0;
+    lastDayNow = now;
+    const t = dayT(now);
+    let i = 0;
+    while (i < DAY_KEYS.length - 2 && t > DAY_KEYS[i + 1][0]) i++;
+    const A = DAY_KEYS[i], B = DAY_KEYS[i + 1];
+    let k = (t - A[0]) / (B[0] - A[0]);
+    k = k * k * (3 - 2 * k);
+    const lerp = (a, b) => a + (b - a) * k;
+    const w = WEATHER_DAY[weatherName] || WEATHER_DAY.clear;
+    const el = (lerp(A[1], B[1]) * Math.PI) / 180, az = (lerp(A[2], B[2]) * Math.PI) / 180;
+    const dir = _v3.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    sun.position.copy(camera.position).addScaledVector(dir, 150);
+    sun.target.position.copy(camera.position);
+    sun.target.updateMatrixWorld();
+    lerpHex(sun.color, A[3], B[3], k);
+    sun.intensity = lerp(A[4], B[4]) * w.sun;
+    const u = plainSkyMat.uniforms;
+    u.sunDir.value.copy(dir);
+    lerpHex(u.zenith.value, A[5], B[5], k).lerp(_greyZ, w.grey);
+    lerpHex(u.horizon.value, A[6], B[6], k).lerp(_grey, w.grey);
+    u.ground.value.copy(u.horizon.value).multiplyScalar(0.55);
+    u.sunCol.value.copy(sun.color).multiplyScalar(1 - w.grey * 0.85);
+    u.cloudCol.value.set(0xffffff).lerp(_grey, w.grey * 0.7);
+    u.cloudK.value = w.cloud;
+    u.uTime.value = now / 1000;
+    lerpHex(hemi.color, A[7], B[7], k).lerp(_grey, w.grey * 0.6);
+    lerpHex(hemi.groundColor, A[8], B[8], k);
+    hemi.intensity = lerp(A[9], B[9]) * (1 + w.grey * 0.25);
+    // 家の中（屋根の下）では空の青・芝の緑の環境光を、蛍光灯の暖かい白へ寄せる（Level 0 の黄色い壁紙が濁らない）
+    const p = camera.position;
+    let inside = false;
+    for (const r of rainCover) if (p.x > r[0] * PX && p.x < r[2] * PX && p.z > r[1] * PX && p.z < r[3] * PX && p.y < r[4] * PX) { inside = true; break; }
+    indoorK += ((inside ? 1 : 0) - indoorK) * Math.min(1, dtDay * 4);
+    if (indoorK > 0.001) {
+      hemi.color.lerp(_warmSky, indoorK);
+      hemi.groundColor.lerp(_warmGround, indoorK);
+      hemi.intensity *= 1 - indoorK * 0.25;
+    }
+    scene.environmentIntensity = 0.3;
+    scene.fog.color.copy(u.horizon.value);
+    scene.background.copy(scene.fog.color);
+    scene.fog.near = w.fog[0];
+    scene.fog.far = w.fog[1];
+    Object.assign(dayState, { t: +t.toFixed(4), elev: +(el * 180 / Math.PI).toFixed(1), sunI: +sun.intensity.toFixed(2), hemiI: +hemi.intensity.toFixed(2), weather: weatherName, far: camera.far, fog: [scene.fog.near, scene.fog.far], indoor: +indoorK.toFixed(2) });
+  }
+  const _v3 = new THREE.Vector3();
+
+  // 局所 cm の箱・x 軸まわりに回した箱・妻の三角・円柱・家具・照明を sub（局所 m）へ
+  function plainParts(sub, it, anchors, lights, group) {
+    for (const [m, x0, y0, z0, x1, y1, z1] of it.b || []) {
+      if (!m) continue;
+      const mesh = addBox(sub, plainMat(m), (x1 - x0) * PX, (y1 - y0) * PX, (z1 - z0) * PX, ((x0 + x1) / 2) * PX, ((y0 + y1) / 2) * PX, ((z0 + z1) / 2) * PX);
+      if (m === "carpet" || m === "lobbyceil") mesh.userData.cellUV = PLAIN_UV;
+    }
+    for (const [m, cx, cy, cz, hx, hy, hz, ax] of it.ob || []) {
+      if (!m) continue;
+      const mesh = new THREE.Mesh(unitBox, plainMat(m));
+      mesh.scale.set(hx * 2 * PX, hy * 2 * PX, hz * 2 * PX);
+      mesh.position.set(cx * PX, cy * PX, cz * PX);
+      mesh.rotation.x = ax;
+      sub.add(mesh);
+    }
+    for (const [m, x, z0, z1, y0, y1, th] of it.tri || []) {
+      const zm = (z0 + z1) / 2;
+      const sh = new THREE.Shape([new THREE.Vector2(-z0 * PX, y0 * PX), new THREE.Vector2(-z1 * PX, y0 * PX), new THREE.Vector2(-zm * PX, y1 * PX)]);
+      const g0 = new THREE.ExtrudeGeometry(sh, { depth: th * PX, bevelEnabled: false });
+      g0.rotateY(Math.PI / 2);
+      g0.translate((x - th / 2) * PX, 0, 0);
+      const g = mergeVertices(g0);
+      g0.dispose();
+      sub.add(new THREE.Mesh(g, plainMat(m)));
+    }
+    for (const [m, x, y, z, r, h] of it.cyl || []) {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r * PX, r * PX, h * PX, 24), plainMat(m));
+      mesh.position.set(x * PX, (y + h / 2) * PX, z * PX);
+      sub.add(mesh);
+    }
+    sub.position.set(it.o[0] * PX, it.o[1] * PX, it.o[2] * PX);
+    sub.rotation.y = it.ry || 0;
+    sub.updateMatrix();
+    const co = Math.cos(it.ry || 0), si = Math.sin(it.ry || 0);
+    const W = (x, y, z) => new THREE.Vector3((it.o[0] + x * co + z * si) * PX, (it.o[1] + y) * PX, (it.o[2] - x * si + z * co) * PX);
+    for (const [kind, x, y, z, r] of it.f || []) {
+      if (!instancers[kind]) continue;
+      const anchor = new THREE.Group();
+      anchor.position.copy(W(x, y, z));
+      anchor.rotation.y = (it.ry || 0) + r;
+      group.add(anchor);
+      anchors.push({ kind, anchor });
+    }
+    for (const [x, y, z, color, k] of it.l || []) {
+      lights.push({ pos: W(x, y, z), color, bad: false, k, biome: "plain", dist: 9, lv: -1 });
+    }
+  }
+  // 地形（4.25m 格子。外周 1 つ分の輪で法線を隣のチャンクとそろえる）。道路の区画は別のマテリアル、縦穴の区画は抜く
+  function plainTerrain(d) {
+    const N = d.n, R = N + 3, Q = d.q * PX, x0 = d.x0 * PX, z0 = d.z0 * PX;
+    const H = (ix, iz) => d.h[(iz + 1) * R + ix + 1] * PX;
+    const V = (N + 1) * (N + 1);
+    const pos = new Float32Array(V * 3), nor = new Float32Array(V * 3), uv = new Float32Array(V * 2), col = new Float32Array(V * 3);
+    for (let iz = 0; iz <= N; iz++) {
+      for (let ix = 0; ix <= N; ix++) {
+        const i = iz * (N + 1) + ix, x = x0 + ix * Q, z = z0 + iz * Q;
+        pos.set([x, H(ix, iz), z], i * 3);
+        const nx = H(ix - 1, iz) - H(ix + 1, iz), nz = H(ix, iz - 1) - H(ix, iz + 1), ny = 2 * Q, l = Math.hypot(nx, ny, nz);
+        nor.set([nx / l, ny / l, nz / l], i * 3);
+        uv.set([x / 3, z / 3], i * 2);
+        // 大きなまだら（明るい黄緑 ↔ 深い緑）。世界座標の関数なので隣のチャンクと続く
+        const n1 = 0.5 + 0.25 * Math.sin(x * 0.043 + Math.sin(z * 0.031) * 2.1) + 0.25 * Math.sin(z * 0.051 + x * 0.017);
+        const n2 = 0.5 + 0.5 * Math.sin(x * 0.11 + z * 0.07 + Math.sin(x * 0.05) * 1.3);
+        col.set([0.86 + 0.22 * n1 + 0.05 * n2, 0.93 + 0.12 * n1, 0.8 + 0.08 * n2], i * 3);
+      }
+    }
+    const gi = [], ri = [];
+    for (let iz = 0; iz < N; iz++) {
+      for (let ix = 0; ix < N; ix++) {
+        const t = d.qt[iz * N + ix];
+        if (t === "h") continue;
+        const a = iz * (N + 1) + ix, b = a + N + 1, c = b + 1, e = a + 1;
+        (t === "r" ? ri : gi).push(a, b, c, a, c, e);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setIndex([...gi, ...ri]);
+    geo.addGroup(0, gi.length, 0);
+    geo.addGroup(gi.length, ri.length, 1);
+    const mesh = new THREE.Mesh(geo, [PM.grass, PM.road]);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  // 道路の白線（中央の破線と両端の実線）。道の帯は横断方向に水平なので、中心の列の頂点の高さに沿わせる
+  function plainRoadLines(d) {
+    const N = d.n, R = N + 3, Q = d.q;
+    const pts = [];
+    const quad = (xa, za, ya, xb, zb, yb, w, vert) => {
+      const ox = vert ? w : 0, oz = vert ? 0 : w;
+      pts.push(xa - ox, ya, za - oz, xa + ox, ya, za + oz, xb + ox, yb, zb + oz, xa - ox, ya, za - oz, xb + ox, yb, zb + oz, xb - ox, yb, zb - oz);
+    };
+    for (const [ax, c, a0, a1] of d.roads) {
+      const vert = ax === "v";
+      const ci = Math.round((c - (vert ? d.x0 : d.z0)) / Q);
+      const hAt = (k) => d.h[(vert ? (k + 1) * R + ci + 1 : (ci + 1) * R + k + 1)] * PX + 0.012;
+      const cross = d.roads.filter((r) => r[0] !== ax);
+      for (let k = 0; k < N; k++) {
+        const a = (vert ? d.z0 : d.x0) + k * Q, b = a + Q;
+        if (cross.some((r) => r[1] + 425 > a - 1 && r[1] - 425 < b + 1)) continue;   // 十字路・T 字の中は描かない
+        const ya = hAt(k), yb = hAt(k + 1);
+        const at = (off, s) => (vert ? [(c + off) * PX, s * PX] : [s * PX, (c + off) * PX]);
+        for (const off of [-370, 370]) {
+          const p = (vert ? d.x0 : d.z0) <= c + off && c + off < (vert ? d.x0 : d.z0) + N * Q;
+          if (!p) continue;
+          const [xa, za] = at(off, a), [xb, zb] = at(off, b);
+          quad(xa, za, ya, xb, zb, yb, 0.06, vert);
+        }
+        if (Math.round(a / Q) % 2 === 0 && (vert ? d.x0 : d.z0) <= c && c < (vert ? d.x0 : d.z0) + N * Q) {
+          const [xa, za] = at(0, a + 60), [xb, zb] = at(0, b - 60);
+          quad(xa, za, ya, xb, zb, yb, 0.06, vert);
+        }
+      }
+    }
+    if (!pts.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, PM.paint);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  // 縦穴の内壁（地面の縁の高さから 20m 下まで）と暗い底
+  function plainShafts(d) {
+    const pts = [];
+    for (const [x0, z0, x1, z1, h00, h10, h01, h11] of d.shafts) {
+      const lo = Math.min(h00, h10, h01, h11) - 2000;
+      const wall = (xa, za, ha, xb, zb, hb) => pts.push(xa, ha, za, xb, hb, zb, xb, lo, zb, xa, ha, za, xb, lo, zb, xa, lo, za);
+      wall(x0, z0, h00, x1, z0, h10);
+      wall(x1, z0, h10, x1, z1, h11);
+      wall(x1, z1, h11, x0, z1, h01);
+      wall(x0, z1, h01, x0, z0, h00);
+      pts.push(x0, lo, z0, x1, lo, z0, x1, lo, z1, x0, lo, z0, x1, lo, z1, x0, lo, z1);
+    }
+    if (!pts.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts.map((v) => v * PX)), 3));
+    geo.computeVertexNormals();
+    const uvs = new Float32Array((pts.length / 3) * 2);
+    for (let i = 0; i < pts.length / 3; i++) { uvs[i * 2] = (pts[i * 3] + pts[i * 3 + 2]) * PX / 3; uvs[i * 2 + 1] = pts[i * 3 + 1] * PX / 3; }
+    geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    return new THREE.Mesh(geo, PM.shaft);
+  }
+  // 東の壁の扉（2 枚、外へ開く）
+  let plainGate = null;
+  function buildPlainGate(group, g, open) {
+    const x = (g.x + 30) * PX, z0 = g.z0 * PX, z1 = g.z1 * PX, h = g.h * PX, w = (z1 - z0) / 2;
+    const mk = (z, sd) => {
+      const pivot = new THREE.Group();
+      pivot.position.set(x, 0, z);
+      const leaf = new THREE.Mesh(unitBox, PM.steel);
+      leaf.scale.set(0.06, h, w - 0.01);
+      leaf.position.set(0, h / 2, (sd * w) / 2);
+      const bar = new THREE.Mesh(unitBox, PM.knob);
+      bar.scale.set(0.1, 0.04, 0.3);
+      bar.position.set(-0.05, 1.05, sd * (w - 0.25));
+      pivot.add(leaf, bar);
+      group.add(pivot);
+      return pivot;
+    };
+    const a = mk(z0, 1), b = mk(z1, -1);
+    plainGate = { a, b, k: open ? 1 : 0, target: open ? 1 : 0 };
+    a.rotation.y = 1.4 * plainGate.k;
+    b.rotation.y = -1.4 * plainGate.k;
+  }
+  function openPlainGate() { if (plainGate) plainGate.target = 1; }
+  function animatePlainGate(dt) {
+    const g = plainGate;
+    if (!g || g.k === g.target) return;
+    g.k = Math.min(1, g.k + dt * 0.8);
+    const e = g.k * g.k * (3 - 2 * g.k);
+    g.a.rotation.y = 1.4 * e;
+    g.b.rotation.y = -1.4 * e;
+  }
+  function mountPlainChunk(d, gateOpen = false) {
+    const key = `pc:${d.cx},${d.cz}`;
+    if (mounted.has(key)) return;
+    const group = new THREE.Group();
+    const lights = [], anchors = [];
+    for (const it of d.items || []) {
+      const sub = new THREE.Group();
+      plainParts(sub, it, anchors, lights, group);
+      bakeInto(group, sub);
+    }
+    // 柵：白い支柱と 3 本の横木（支柱の間を地面に沿って張る）
+    for (const piece of d.fences || []) {
+      for (const [x, z, h] of piece) addBox(group, PM.fence, 0.09, 1.3, 0.09, x * PX, (h + 52) * PX, z * PX);
+      for (let k = 0; k + 1 < piece.length; k++) {
+        const [xa, za, ha] = piece[k], [xb, zb, hb] = piece[k + 1];
+        const dx = xb - xa, dz = zb - za, len = Math.hypot(dx, dz);
+        if (len < 1) continue;
+        const ry = Math.atan2(-dz, dx), pitch = Math.atan2(hb - ha, len);
+        for (const r of [38, 74, 110]) {
+          const mesh = new THREE.Mesh(unitBox, PM.fence);
+          mesh.scale.set(Math.hypot(len, hb - ha) * PX, 0.07, 0.025);
+          mesh.position.set(((xa + xb) / 2) * PX, ((ha + hb) / 2 + r) * PX, ((za + zb) / 2) * PX);
+          mesh.rotation.set(0, ry, pitch, "YZX");
+          group.add(mesh);
+        }
+      }
+    }
+    const merged = mergeStatic(group);
+    for (const ch of group.children) if (ch.isMesh) { ch.castShadow = !ch.material.transparent; ch.receiveShadow = true; }
+    if (!d.flat) {
+      const terr = plainTerrain(d);
+      group.add(terr);
+      merged.push(terr.geometry);
+      const lines = plainRoadLines(d);
+      if (lines) { group.add(lines); merged.push(lines.geometry); }
+    }
+    const sh = plainShafts(d);
+    if (sh) { group.add(sh); merged.push(sh.geometry); }
+    if (d.gate) buildPlainGate(group, d.gate, gateOpen);
+    scene.add(group);
+    for (const a of anchors) instancers[a.kind].add(a.anchor);
+    mounted.set(key, { group, lights, solids: [], anchors, merged, interactAt: null, vis: 0, shelf: null, open: true, plain: d.stats || {} });
+    lightsDirty = true;
+  }
+  function unmountPlainChunk(key) {
+    if (key === "pc:0,0") plainGate = null;
+    unmountCell(key);
+  }
+  function plainInfo() {
+    const keys = [...mounted.keys()].filter((k) => k.startsWith("pc:"));
+    const sum = {};
+    for (const k of keys) for (const [s, v] of Object.entries(mounted.get(k).plain || {})) sum[s] = (sum[s] || 0) + v;
+    return { chunks: keys.length, keys, sum, day: { ...dayState }, gate: plainGate ? plainGate.k : null, shadow: sun.visible && sun.castShadow };
+  }
+
   function buildCell(c) {
     const pool = c.area === "pool" && c.floorY !== undefined;
     const m = pool && c.cf > 0 && c.cf < 1 ? cisternMats(c.cf) : matsFor(c.biome);
@@ -2444,6 +2864,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     let vis = 0;             // 置いた 7 API の画像・本の数（検査用）
     const S = newShelfLists();   // 3D 本棚のインスタンス（行列・背表紙の色）
     const key = `${c.gx},${c.gz}`;
+    // plain：見た目はチャンク（mountPlainChunk）が描く。セルはかご以外は空
+    if (c.area === "plain" && c.zone !== "cab") return { group, lights, solids, anchors, merged: [], interactAt: null, vis: 0, shelf: null };
     // o：y（高さ）・rx / rz（傾き。YXZ 順）・quat（任意の向き）・s（拡縮）
     const addAnchor = (kind, x, z, ry, o = {}) => {
       const anchor = new THREE.Group();
@@ -3617,8 +4039,6 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         addBox(group, M.concrete, 1.5, 0.12, 0.16, cx, 0.06, sz);
         addBox(group, propMat(0xd9c23a), 0.3, 0.005, 0.17, cx - 0.5, 0.122, sz);
         addBox(group, propMat(0xd9c23a), 0.3, 0.005, 0.17, cx + 0.5, 0.122, sz);
-      } else if (p === "house") {
-        addHouse(group, c, addLight);
       } else if (pool && p === "pool_ladder") {
         // プールの梯子：底からデッキの高さの上まで、手すり 2 本と踏み桟
         const side = firstWall(c);
@@ -3666,12 +4086,12 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
         ring.userData.keepUV = true;
         group.add(ring);
       } else if (p === "streetlamp") {
-        // 街灯：駐車場はオレンジのナトリウム灯（高さ 6m）、袋小路は低めの暖色
+        // 街灯：駐車場はオレンジのナトリウム灯（高さ 6m）
         const tall = c.area === "parking";
         const H2 = tall ? 6.0 : 4.2;
-        const x = c.area === "culdesac" ? (c.gx < 0 ? x0 + 0.35 : x0 + CS - 0.35) : cx;
+        const x = cx;
         addBox(group, M.darkSteel, 0.14, H2, 0.14, x, H2 / 2, cz);
-        const dirX = c.area === "culdesac" ? (c.gx < 0 ? 1 : -1) : 0;
+        const dirX = 0;
         addBox(group, M.darkSteel, dirX ? 0.9 : 0.1, 0.08, dirX ? 0.1 : 0.9, x + dirX * 0.45, H2, cz + (dirX ? 0 : 0.45));
         addBox(group, tall ? M.sodium : M.porch, 0.42, 0.1, 0.22, x + dirX * 0.85, H2 - 0.08, cz + (dirX ? 0 : 0.85));
         addLight(x + dirX * 0.85, H2 - 0.2, cz + (dirX ? 0 : 0.85), tall ? 0xffa24a : 0xffc98a, tall ? 2.6 : 1.5);
@@ -3741,27 +4161,9 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
           pl.userData.keepUV = true;
           group.add(pl);
         }
-      } else if (p === "white_doorframe") {
-        const w = propMat(0xf8fafc);
-        addBox(group, w, 0.1, 2.2, 0.12, cx - 0.5, 1.1, cz);
-        addBox(group, w, 0.1, 2.2, 0.12, cx + 0.5, 1.1, cz);
-        addBox(group, w, 1.1, 0.1, 0.12, cx, 2.2, cz);
       } else if (p === "window_ruin") {
         const side = firstWall(c);
         if (side) addWindow(group, m, wallFrame(c, side, WALL_T), 1.6, 1.1, 1.75);
-      } else if (p === "floating_window") {
-        // 宙に浮く窓：白い枠の向こうに、少しだけ色の違う空
-        const y = 1.8 + rr(3) * 1.6, ry = rr(5) * Math.PI;
-        const sub = new THREE.Group();
-        subBox(sub, M.white, 1.3, 0.08, 0.1, 0, 0.6, 0);
-        subBox(sub, M.white, 1.3, 0.08, 0.1, 0, -0.6, 0);
-        subBox(sub, M.white, 0.08, 1.28, 0.1, -0.65, 0, 0);
-        subBox(sub, M.white, 0.08, 1.28, 0.1, 0.65, 0, 0);
-        subBox(sub, M.white, 0.04, 1.2, 0.06, 0, 0, 0);
-        subBox(sub, M.windowSky, 1.22, 1.14, 0.02, 0, 0, 0);
-        sub.position.set(cx, y, cz);
-        sub.rotation.y = ry;
-        bakeInto(group, sub);
       } else {
         // 壁掛け系：最初に見つかった壁に貼る
         const FACE_PROPS = {};
@@ -4041,6 +4443,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   const WEATHER_FOG = { clear: [1, 1], cloudy: [0.95, 1], rain: [0.6, 0.75], storm: [0.45, 0.6], fog: [0.25, 0.45] };
   const weatherFog = { near: 1, far: 1 };
   function setWeatherFog(sky) {
+    weatherName = WEATHER_DAY[sky] ? sky : "clear";
     const [n, f] = WEATHER_FOG[sky] || WEATHER_FOG.clear;
     weatherFog.near = n; weatherFog.far = f;
     const b = BIOMES[currentBiome];
@@ -4256,6 +4659,8 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     rippleMap.offset.set((now * 0.00002) % 1, (now * 0.000013) % 1);
     curtainLitMat.emissiveIntensity = 0.55 + Math.abs(Math.sin(now * 0.0071) * Math.sin(now * 0.0023)) * 0.9 + (Math.random() < 0.05 ? 0.6 : 0);
     const pp = applyEnv(now);
+    updateDaylight(now);
+    animatePlainGate(dtr);
     const pressed = now - elevPressedAt < 4000;
     elevBtnMat.emissiveIntensity = pressed ? 2.6 : 0.25;
     indicatorMat.emissiveIntensity = pressed && Math.random() < 0.25 ? 0.15 : 0.9;
@@ -4362,6 +4767,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     },
     pressElevator() { elevPressedAt = performance.now(); },
     openHDoor, setWeather, setRainCover,
+    mountPlainChunk, unmountPlainChunk, openPlainGate, plainInfo, setPlainTime,
     // 検証用：車の描画だけを止める（swiftshader で歩行の検証を速くする。当たり判定はサーバーの箱なので変わらない）
     debugCars(v) { for (const k of ["car_sedan", "car_dented", "car_van"]) instancers[k].setVisible(v); },
     parkInfo: () => {

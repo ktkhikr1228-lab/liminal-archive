@@ -4,11 +4,23 @@
 - 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）
 - GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
 - Level 0 は 24×24 区画の非対称建築（壁で囲まれた部屋・細廊下・広間・白い霧の吹き抜け・階段だけの吹き抜け・スケール崩壊廊下・2 階建ての棟・区画に 1 基のエレベーター）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
-- エリアは 7 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・dreamcore・culdesac。エレベーター／床の穴／捕獲でランダムな別エリアへ
+- エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などでランダムな別エリアへ
 - 屋内（Level 0・図書館・プール・病院）は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる
 - プレイ中は HUD なし（中央の点と [E] の案内だけ）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
+
+### 2026-12-17 明るい独立家屋の通り → ほぼ無限の平野（plain）：旧 dreamcore・culdesac を統合して全 6 エリアに
+- エリアを **確定の全 6 つ**に整理：lobby（固定スタート）・library・pool・hospital・parking・**plain**。`areas.php` の `AREA_IDS`／`AREA_INFO`、`app.js` の `AREAS`／`AREA_NAME`／`HUM`、`api_log.php` の `OBS_AREAS` から dreamcore・culdesac を削除（旧名は `LEGACY_AREA` で plain へ読み替え。古い観測ログの表示も同じ）。three_world.js の旧 2 エリア専用の描画（`addHouse`・`white_doorframe`・`floating_window`・袋小路の街灯）を削除。lobby/library/pool/hospital/parking の生成結果は HEAD と完全一致（シード 11・4242、各 25×25 セル）
+- **生成は `backrooms/plain_map.php`**（`api_plain.php?seed=&c=cx,cz;…` で最大 9 チャンク）。チャンクは 68m 四方（x ∈ [cx·6800−3400, +6800)）、すべて `(seed, cx, cz)` だけで決まる。地形は 4.25m 格子の頂点の高さ（値ノイズ 3 段、通りから 52m かけて起伏が立ち上がる）＋外周 1 つ分の輪（法線をそろえる）。セル（`pl_generate_cell`）は見た目なしの屋外マスで、見た目と当たりはチャンクが持つ
+- **チャンク (0,0) = 壁で囲んだ通り**：東西の道路（z 0..850）の両側に同じ形の 2 階建て 12 軒（隣との隙間 1.5m、連結なし）。玄関から入ると 1F は Level 0 の黄色い壁紙・カーペット・天井板・蛍光灯 4 枚の小部屋（2F は入れない）。道路の真ん中に深い谷（x 900..2700、落ちると `fall`）、通りの中央・北側の歩道にエレベーター（かご）。西・北・南は 14m の壁で閉じ、東の壁に扉 1 か所（`[E] 扉を開ける` → 2 枚扉が外へ開く。閉じている間は当たりあり）
+- **扉の外 = 平野**：XP 風のなだらかな緑の丘（世界座標のまだら・継ぎ目のない芝のテクスチャ）。白い柵は回した格子の辺（ジッタ付きの斜めの線、区画は四角にならない）で、隙間と通り抜け家で迷路の道になる。柵の支柱はチャンク境界をまたいでも同じ位置（中点がチャンク内のスパンだけをそのチャンクが描く）。関係のないアスファルト道路（縦横の線の区間、分岐・十字路・T 字、白線）。まれに斜面の独立家屋（0〜2 軒／チャンク）
+- **通り抜け家**（柵の辺の上、約 0.33 軒／チャンク）：2 階建て、1F の玄関 → 廊下 → 裏口で柵の反対側へ。右の部屋の木の階段で 2F、2F の窓から丘・柵・遠くの給水塔が見える。家具 GLB は chair_wood・sofa_worn・cabinet_wood・plant_potted・bed_white から 3〜4 点。一部に「異質な鋼鉄の扉」（`plain_door` → 遷移 `door`）、一部に床の穴から暗闇へ下りる階段（底で `fall`）
+- **転移地形**（1〜2 個／チャンクが 88%）：丘の上の給水塔（遠くから見える。点検口 `[E]` → `door`）・ぽつんと立つエレベーター（`[E] ▲` → `lift`）・芝や道路に開いた縦穴（落ちると `fall`）
+- **ストリーミング**（app.js）：プレイヤーのいるチャンクの周り 5×5（上限 25）だけ読み、外れたものは `world.unmountPlainChunk` で捨てる。読み込みは近い順に 5 チャンクずつ。当たりは回転重力の判定（駐車場と同じ `targetUp` の歩き方）＋地形の三角形の高さ（`plainGround`）＋チャンクの箱（回転は OBB、柵は支柱間ごとの 1.15m の板）。敵は壁の通りの中だけ
+- **昼の光**：太陽の DirectionalLight（影 2048、プレイヤーの周り 90m）と自前の空シェーダー（太陽・地平の光・fbm の雲）。20 分で 朝 → 真昼 → 黄金の夕方 → 明るい薄暮 → 朝 を一巡（実時刻から開始。夜にはならない）。Open-Meteo の sky で太陽・雲・霧を変え、rain/storm は雨粒と雨音（`cover` で家の中は降らない）。平野だけ camera.far 300m
+- 検証用：`__liminal.areas()`・`plain()`（チャンク数・読込／解放数・地面・時刻・天気）・`plainChunk(cx, cz)`・`setPlainTime(t)`
+- 実測（headless・swiftshader、シード 11）：エリア一覧 `["lobby","library","pool","hospital","parking","plain"]`。閉じた扉は通れない → `[E]` で開いて平野へ（x 3917、地面 −20cm）。東へ 6・北へ 3 チャンク（約 610m）：常に 25 チャンク（最大 25）、読込 156・解放 131、継ぎ目の地面の差 最大 0.06cm（189 点）、実際に歩いて境界を越えても接地のまま。通り抜け家：玄関（局所 z −655）→ 裏口（z +688）、階段で y 300 の 2F、2F の窓から丘と家。転移 7 種すべて成功（通りのエレベーター → hospital、谷 → pool、丘のエレベーター → pool、給水塔 → parking、縦穴 → parking、鋼鉄の扉 → pool、下り階段 → pool）。Open-Meteo（source "Open-Meteo API"、当日は rain）。時刻 朝／真昼／黄金／薄暮／夜明け前の画面の平均輝度 150／154／134／127／140（0〜255、どれも暗くならない）、太陽の高度 12°／62°／12°／3°／4.3°。家の中の 1F 輝度 109。7 API 0、コンソールエラー 0
 
 ### 2026-12-17 駐車場（parking）の改修：壁なし 5 層の立体駐車場・斜路の裏・C1 風の高架スライダー・偽の鏡と実天気の雨
 - 駐車場だけを変更（lobby/library/pool/hospital/dreamcore/culdesac/plain の生成結果は HEAD と完全一致を確認）。セルは **`backrooms/parking_map.php`** の固定マップ（x −3060..3400 × z −1360..5780、399 マス）。`areas.php` は病院と同じく `area_walkable`／`area_generate_cell` の先頭で `pk_map_cell`／`pk_generate_cell` に振り分け（旧 `case 'parking'` はエレベーターかごのセル以外では通らない）

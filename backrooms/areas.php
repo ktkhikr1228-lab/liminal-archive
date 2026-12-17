@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/pool_map.php';
 require_once __DIR__ . '/hospital_map.php';
 require_once __DIR__ . '/parking_map.php';
+require_once __DIR__ . '/plain_map.php';
 
 /**
  * Level 0（ロビー）以降の遷移先エリア。エレベーター・床の穴・融合体に捕まったときに、ランダムにどれかへ移る。
@@ -16,8 +17,9 @@ require_once __DIR__ . '/parking_map.php';
  *             2F の回廊 → 90° の壁歩きで 3F → 扉の上を歩く廊下 → 180° の天井
  * - parking   深夜の屋外駐車場＋壁の無い混沌の立体駐車場（parking_map.php の有限マップ）：傾いた・交差する・横倒しのスラブ、
  *             スロープの表裏、車 90 台前後、道路の真ん中の信号機・満車 FULL、屋上のエレベーターと C1 風の高架、外周の偽の鏡
- * - dreamcore 偽物の青空と芝生（屋外）：白いドア枠・宙に浮く窓・自立する扉。完全な無音
- * - culdesac  夜の袋小路（屋外）：同じ形の家が並ぶ行き止まりの道。1 軒だけカーテン越しにテレビの青い光
+ * - plain     明るい独立家屋の通り → ほぼ無限の広大な平野（plain_map.php。旧 dreamcore・culdesac を統合）：
+ *             チャンク (0,0) の壁で囲んだ通り（同じ形の家 12 軒・谷底・かご、東の壁の扉 1 か所）、扉の外は 68m のチャンクを
+ *             プレイヤーのまわり 5×5 だけ動的に生成する丘陵草原（白い直線の柵・通り抜け家・道路・給水塔・エレベーター・縦穴）
  *
  * 図書館は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）をエリアのパラメータで回す。
  * 部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。プール＋地下貯水池は pool_map.php、病院は hospital_map.php の有限マップ。
@@ -25,14 +27,14 @@ require_once __DIR__ . '/parking_map.php';
  * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
  */
-const AREA_IDS = ['library', 'pool', 'hospital', 'parking', 'dreamcore', 'culdesac'];
+// 確定の全 6 エリア＝Level 0（lobby、固定スタート）＋ここの 5 つ
+const AREA_IDS = ['library', 'pool', 'hospital', 'parking', 'plain'];
 const AREA_INFO = [
     'library'   => ['name' => '無限図書館',           'outdoor' => false, 'wallH' => 620, 'water' => false],
     'pool'      => ['name' => 'プール／地下貯水池',   'outdoor' => false, 'wallH' => 380, 'water' => true],
     'hospital'  => ['name' => '歪な病院',             'outdoor' => false, 'wallH' => 290, 'water' => false],
     'parking'   => ['name' => '深夜の無人駐車場',     'outdoor' => true,  'wallH' => 110, 'water' => false],
-    'dreamcore' => ['name' => '偽物の青空と芝生',     'outdoor' => true,  'wallH' => 110, 'water' => false],
-    'culdesac'  => ['name' => '夜の袋小路',           'outdoor' => true,  'wallH' => 120, 'water' => false],
+    'plain'     => ['name' => '明るい独立家屋の通り', 'outdoor' => true,  'wallH' => 300, 'water' => false],
 ];
 const AR_OX = 12;   // セル (0,0) が区画 (0,0) の lx=12, lz=12 になるようにずらす
 const AR_OZ = 12;
@@ -141,9 +143,6 @@ function area_walkable(int $seed, string $area, int $gx, int $gz): bool
     if ($area === 'parking') {
         return pk_map_cell($seed, $gx, $gz);
     }
-    if ($area === 'culdesac') {
-        return (abs($gx) <= 1 && $gz >= -22 && $gz <= 3) || (abs($gx) <= 3 && $gz >= -26 && $gz <= -23);
-    }
     return true;
 }
 
@@ -224,6 +223,9 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     }
     if ($area === 'parking' && !$cab) {
         return pk_generate_cell($seed, $gx, $gz);
+    }
+    if ($area === 'plain' && !$cab) {
+        return pl_generate_cell($seed, $gx, $gz);
     }
     $wh = area_height($seed, $area, $gx, $gz);
     // 図書館の吹き抜け（中央の 1×2 マス）：周りの側廊へ段差の垂れ壁を下ろさない（手すり越しに上の層まで見通せる）
@@ -419,37 +421,6 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
                 }
                 if (pos_mod($gx, 10) === 5 && pos_mod($gz, 12) === 6) {
                     $props[] = 'full_sign';
-                }
-                break;
-
-            case 'dreamcore':
-                $silent = true;
-                if ($r < 4) {
-                    $props[] = 'white_doorframe';
-                } elseif ($r < 7) {
-                    $props[] = 'floating_window';
-                } elseif ($r < 9) {
-                    $props[] = 'door_free';
-                    $interact = ['kind' => 'door', 'label' => '[E] 扉を開ける'];
-                } elseif ($r < 10 && !$nearSpawn) {
-                    $props[] = 'floor_hole';
-                }
-                break;
-
-            case 'culdesac':
-                // 家は道の外（隣の通れないマス）に建つ。向きは道の側
-                if (abs($gx) === 1 && $gz >= -22 && $gz <= 3 && pos_mod($gz, 2) === 0) {
-                    $house = ['dir' => $gx < 0 ? 'W' : 'E'];
-                } elseif ($gz === -26 && in_array($gx, [-2, 0, 2], true)) {
-                    $house = ['dir' => 'N'];
-                } elseif (abs($gx) === 3 && $gz === -24) {
-                    $house = ['dir' => $gx < 0 ? 'W' : 'E'];
-                }
-                if ($house !== null) {
-                    $house['tv'] = $gx === -1 && $gz === -12;   // この 1 軒だけテレビの青い光が漏れている
-                    $props[] = 'house';
-                } elseif (abs($gx) === 1 && pos_mod($gz, 6) === 3) {
-                    $props[] = 'streetlamp';
                 }
                 break;
         }

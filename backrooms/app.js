@@ -29,13 +29,15 @@ import { createWorld, STAIR } from "./three_world.js";
   // シードはプレイごとにランダム（index.php が毎回作る。無ければここで作る）
   const SEED = boot.seed || 1 + Math.floor(Math.random() * 999999);
   const IS_REAL_DAY = boot.isRealDay ? 1 : 0;
-  const AREAS = ["library", "pool", "hospital", "parking", "dreamcore", "culdesac"];
+  // 確定の全 6 エリア：Level 0（lobby、固定スタート）＋遷移先 5 つ。旧 dreamcore・culdesac は plain に統合
+  const AREAS = ["library", "pool", "hospital", "parking", "plain"];
+  const LEGACY_AREA = { dreamcore: "plain", culdesac: "plain" };
   const AREA_NAME = {
     lobby: "Level 0（ロビー）", library: "無限図書館", pool: "プール／地下貯水池", hospital: "歪な病院",
-    parking: "深夜の無人駐車場", dreamcore: "偽物の青空と芝生", culdesac: "夜の袋小路",
+    parking: "深夜の無人駐車場", plain: "明るい独立家屋の通り",
   };
-  // 蛍光灯の唸りの大きさ（エリアごと。偽物の青空は完全な無音）
-  const HUM = { lobby: 1, warehouse: 0.5, library: 0.35, pool: 0.6, reservoir: 0.3, hospital: 0.8, parking: 0.22, dreamcore: 0, culdesac: 0.1, cab: 0.7 };
+  // 蛍光灯の唸りの大きさ（エリアごと。明るい平野は唸りなし）
+  const HUM = { lobby: 1, warehouse: 0.5, library: 0.35, pool: 0.6, reservoir: 0.3, hospital: 0.8, parking: 0.22, plain: 0, cab: 0.7 };
 
   // ---- セルのキャッシュと 13×13 の描画範囲 ----
   const cellMap = new Map();
@@ -638,6 +640,7 @@ import { createWorld, STAIR } from "./three_world.js";
         for (const h of c.hbox || []) if (h.door === undefined || !hospDoorOpen.has(h.door)) _boxes.push(h.b || prepOBB(h));
       }
     }
+    if (area === "plain") plainBoxes(_boxes);
     return _boxes;
   }
   // 回転した箱（駐車場の斜路・傾いたスラブ・車）：中心 o・半分の大きさ h・向き q（cm）。回転行列と外接箱を一度だけ作る
@@ -689,7 +692,7 @@ import { createWorld, STAIR } from "./three_world.js";
     const boxes = gravBoxes();
     let grounded = false, head = false;
     // 駐車場：体の向きは回転の途中でも新しい上方向（縁を回り込んだ先で、体がスラブの中に残らない）。視界だけがなめらかに回る
-    const U = area === "parking" ? targetUp : playerUp;
+    const U = area === "parking" || area === "plain" ? targetUp : playerUp;
     for (let it = 0; it < 2; it++) {
       for (const k of [GRAV_R, HEAD_H * 0.5, HEAD_H - GRAV_R]) {
         for (const b of boxes) {
@@ -703,12 +706,21 @@ import { createWorld, STAIR } from "./three_world.js";
           else if (along < -0.5) head = true;
         }
       }
+      // plain：起伏のある地面（格子の三角形）。足元が地面より下なら押し上げて接地
+      if (area === "plain") {
+        const g = plainGround(camX, camZ);
+        if (g !== null && posY <= g + 0.5) {
+          if (posY < g) posY = g;
+          grounded = true;
+          if (groundBest < 1) { groundBest = 1; groundN.set(0, 1, 0); }
+        }
+      }
     }
     return { grounded, head };
   }
   // 普通の重力の判定（updateVertical / canStand）へ戻ってよい場所か。病院の 3F・3F だけのマス・壁のくぼみの中は回転重力の判定のまま
   function classicOK() {
-    if (area === "parking") return false;    // 駐車場は常に回転重力の判定（スラブ・斜路・車が 3D の箱）
+    if (area === "parking" || area === "plain") return false;    // 駐車場・平野は常に回転重力の判定（スラブ・斜路・車・地形が 3D）
     if (area !== "hospital") return true;
     const c = cellAt();
     if (!c || c.hv || posY > FLOOR_H + 60) return false;
@@ -723,10 +735,10 @@ import { createWorld, STAIR } from "./three_world.js";
     const rad = (camYaw * Math.PI) / 180, len = Math.hypot(f, s) || 1;
     // 駐車場：歩く向きも回転後の基底（縁を回り込んだ直後に W を押し続けても、縁の外へ歩き出さない）
     _mv.set(Math.sin(rad) * f / len + Math.cos(rad) * s / len, 0, -Math.cos(rad) * f / len + Math.sin(rad) * s / len)
-      .multiplyScalar(f || s ? dist : 0).applyQuaternion(area === "parking" ? targetQuat : gravityQuat);
+      .multiplyScalar(f || s ? dist : 0).applyQuaternion(area === "parking" || area === "plain" ? targetQuat : gravityQuat);
     velUp = Math.max(-1000, velUp - GRAVITY * dt);
     // 駐車場：斜路の上に立っている間は、重力を立っている面の法線の向きに掛ける（斜面をずり落ちない）
-    const pk = area === "parking", wasGrounded = gravGrounded;
+    const pk = area === "parking" || area === "plain", wasGrounded = gravGrounded;
     // 駐車場：重力は回転の途中でも新しい向き（targetUp）に掛ける（縁を回り込んだ直後に横へ流されない）
     if (pk && wasGrounded && velUp <= 0 && groundN.dot(targetUp) > 0.7) _v.copy(groundN).multiplyScalar(velUp * dt).add(_mv);
     else _v.copy(pk ? targetUp : playerUp).multiplyScalar(velUp * dt).add(_mv);
@@ -767,6 +779,146 @@ import { createWorld, STAIR } from "./three_world.js";
       }
     }
     return Math.hypot(camX - x0, posY - y0, camZ - z0) > 0.01 && (f || s) ? Math.hypot(_mv.x, _mv.y, _mv.z) : 0;
+  }
+
+  // ---- plain：明るい独立家屋の通り → 平野。68m のチャンクをプレイヤーのまわり 5×5 だけ読み、外れたものは捨てる ----
+  const PLAIN_C = 6800, PLAIN_HALF = 3400, PLAIN_R = 2;
+  const plainChunks = new Map();     // "cx,cz" → チャンク（当たりの箱・地面・ゾーン付き）
+  const plainLoading = new Set();
+  const plainStat = { loaded: 0, unloaded: 0, maxActive: 0, requests: 0 };
+  let plainGateOpen = false, plainCover = null;
+  const plainKeyOf = (x, z) => [Math.floor((x + PLAIN_HALF) / PLAIN_C), Math.floor((z + PLAIN_HALF) / PLAIN_C)];
+  function resetPlain() {
+    plainChunks.clear();
+    plainLoading.clear();
+    plainGateOpen = false;
+    plainCover = null;
+  }
+  // 局所 cm の箱（家・給水塔など）→ 当たりの箱。向きが 0 なら軸に沿った箱、それ以外は回転した箱（OBB）
+  function plainColliders(d) {
+    const out = [];
+    const qY = (ry) => [0, Math.sin(ry / 2), 0, Math.cos(ry / 2)];
+    const mul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+    for (const it of d.items || []) {
+      const ry = it.ry || 0, co = Math.cos(ry), si = Math.sin(ry), o = it.o;
+      const W = (x, y, z) => [o[0] + x * co + z * si, o[1] + y, o[2] - x * si + z * co];
+      for (const [, x0, y0, z0, x1, y1, z1, c] of it.b || []) {
+        if (!c) continue;
+        if (ry === 0) { out.push({ b: [o[0] + x0, o[1] + y0, o[2] + z0, o[0] + x1, o[1] + y1, o[2] + z1] }); continue; }
+        out.push(prepOBB({ o: W((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), h: [(x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2], q: qY(ry) }));
+      }
+      for (const [, cx, cy, cz, hx, hy, hz, ax, c] of it.ob || []) {
+        if (!c) continue;
+        out.push(prepOBB({ o: W(cx, cy, cz), h: [hx, hy, hz], q: mul(qY(ry), [Math.sin(ax / 2), 0, 0, Math.cos(ax / 2)]) }));
+      }
+      for (const [, x, y, z, r, h, c] of it.cyl || []) {
+        if (c) out.push(prepOBB({ o: W(x, y + h / 2, z), h: [r, h / 2, r], q: qY(ry) }));
+      }
+    }
+    // 柵：支柱の間ごとに、地面から 1.15m の板（ジャンプでは越えられない）
+    for (const piece of d.fences || []) {
+      for (let k = 0; k + 1 < piece.length; k++) {
+        const [xa, za, ha] = piece[k], [xb, zb, hb] = piece[k + 1];
+        const len = Math.hypot(xb - xa, zb - za);
+        if (len < 1) continue;
+        const lo = Math.min(ha, hb) - 60, hi = Math.max(ha, hb) + 118;
+        out.push(prepOBB({ o: [(xa + xb) / 2, (lo + hi) / 2, (za + zb) / 2], h: [len / 2 + 5, (hi - lo) / 2, 6], q: qY(Math.atan2(-(zb - za), xb - xa)) }));
+      }
+    }
+    for (const b of out) if (!b.bb) b.bb = b.b;
+    return out;
+  }
+  async function fetchPlain(list) {
+    const gen = areaGen;
+    for (const k of list) plainLoading.add(k);
+    plainStat.requests++;
+    let data = null;
+    try {
+      const res = await fetch(`api_plain.php?seed=${SEED}&c=${list.join(";")}`);
+      data = await res.json();
+    } catch { data = null; }
+    for (const k of list) plainLoading.delete(k);
+    if (gen !== areaGen || area !== "plain" || !data?.ok) return;
+    const [pcx, pcz] = plainKeyOf(camX, camZ);
+    for (const d of data.chunks) {
+      const key = `${d.cx},${d.cz}`;
+      if (plainChunks.has(key) || Math.max(Math.abs(d.cx - pcx), Math.abs(d.cz - pcz)) > PLAIN_R) continue;
+      d.col = plainColliders(d);
+      if (d.gate) d.gateBox = { b: d.gate.b, bb: d.gate.b, gate: true };
+      plainChunks.set(key, d);
+      world.mountPlainChunk(d, plainGateOpen);
+      plainStat.loaded++;
+    }
+    plainStat.maxActive = Math.max(plainStat.maxActive, plainChunks.size);
+    plainCoverDirty = true;
+  }
+  let plainCoverDirty = false;
+  function updatePlainChunks() {
+    if (area !== "plain") return;
+    const [pcx, pcz] = plainKeyOf(camX, camZ);
+    for (const [key, d] of plainChunks) {
+      if (Math.max(Math.abs(d.cx - pcx), Math.abs(d.cz - pcz)) <= PLAIN_R) continue;
+      world.unmountPlainChunk(`pc:${key}`);
+      plainChunks.delete(key);
+      plainStat.unloaded++;
+      plainCoverDirty = true;
+    }
+    if (plainLoading.size === 0) {
+      const want = [];
+      for (let dz = -PLAIN_R; dz <= PLAIN_R; dz++) {
+        for (let dx = -PLAIN_R; dx <= PLAIN_R; dx++) {
+          const key = `${pcx + dx},${pcz + dz}`;
+          if (!plainChunks.has(key)) want.push([Math.hypot(dx, dz), key]);
+        }
+      }
+      want.sort((a, b) => a[0] - b[0]);
+      if (want.length) fetchPlain(want.slice(0, 5).map((w) => w[1]));
+    }
+    if (plainCoverDirty) {
+      plainCoverDirty = false;
+      plainCover = [...plainChunks.values()].flatMap((d) => d.cover || []);
+      world.setRainCover(plainCover);
+    }
+  }
+  // 地面の高さ（cm）。縦穴・谷底の上は null（落ちる）。チャンクが未読なら 0
+  function plainGround(x, z) {
+    const [cx, cz] = plainKeyOf(x, z);
+    const d = plainChunks.get(`${cx},${cz}`);
+    if (!d) return 0;
+    for (const r of d.holes || []) if (x > r[0] && x < r[2] && z > r[1] && z < r[3]) return null;
+    if (d.flat) return 0;
+    const N = d.n, R = N + 3, lx = (x - d.x0) / d.q, lz = (z - d.z0) / d.q;
+    const ix = Math.max(0, Math.min(N - 1, Math.floor(lx))), iz = Math.max(0, Math.min(N - 1, Math.floor(lz)));
+    const tx = lx - ix, tz = lz - iz;
+    const H = (a, b) => d.h[(b + 1) * R + a + 1];
+    const h00 = H(ix, iz), h10 = H(ix + 1, iz), h01 = H(ix, iz + 1), h11 = H(ix + 1, iz + 1);
+    return tx >= tz ? h00 + (h10 - h00) * tx + (h11 - h10) * tz : h00 + (h11 - h01) * tx + (h01 - h00) * tz;
+  }
+  function plainNear(fn) {
+    const [pcx, pcz] = plainKeyOf(camX, camZ);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const d = plainChunks.get(`${pcx + dx},${pcz + dz}`);
+      if (d) fn(d);
+    }
+  }
+  function plainBoxes(out) {
+    const r = 260;
+    plainNear((d) => {
+      const list = d.gateBox && !plainGateOpen ? [...d.col, d.gateBox] : d.col;
+      for (const b of list) {
+        const bb = b.bb;
+        if (camX < bb[0] - r || camX > bb[3] + r || camZ < bb[2] - r || camZ > bb[5] + r || posY < bb[1] - 300 || posY > bb[4] + 60) continue;
+        out.push(b.m ? b : b.b);   // 軸に沿った箱は配列のまま（spherePush）、回転した箱は OBB
+      }
+    });
+  }
+  // 落下ワープ（谷底・縦穴・下り階段の暗闇）と、ずっと下まで落ちたときの保険
+  function checkPlainWarps() {
+    if (phase !== "play") return;
+    let hit = posY < -2500;
+    plainNear((d) => { for (const w of d.hw || []) if (!hit && inBox(w, camX, posY, camZ)) hit = true; });
+    if (hit) startTransition("fall");
   }
 
   // ---- 病院：重力の切り替えゾーン（hz）と落下ワープ（hw） ----
@@ -828,6 +980,7 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     const gx = Math.floor(camX / CS), gz = Math.floor(camZ / CS);
     ensureChunkAround(gx, gz);
+    updatePlainChunks();
     const cell = cellMap.get(`${gx},${gz}`);
     updateFloorView(gx, gz);
     if (cell) {
@@ -835,11 +988,13 @@ import { createWorld, STAIR } from "./three_world.js";
       world.setBiome(cell);
       // スイッチ前の Level 0 は蛍光灯の唸りもない
       if (phase !== "intro") setHum(cell.silent || (area === "lobby" && !levelPowered) ? 0 : HUM[cell.biome] ?? HUM[area] ?? 0.5);
-      if (cell.cover && cell.cover !== lastCover) { lastCover = cell.cover; world.setRainCover(cell.cover); }
+      if (cell.cover && cell.cover !== lastCover && area !== "plain") { lastCover = cell.cover; world.setRainCover(cell.cover); }
       if (cell.area !== weatherAudioArea) { weatherAudioArea = cell.area; updateWeatherAudio(); }
     }
     // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
-    if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS) {
+    const inStreet = Math.abs(camX) < PLAIN_HALF && Math.abs(camZ) < PLAIN_HALF;
+    if (area === "plain" && entity.active && !inStreet) hideEntity();   // 起伏のある平野には出ない（通りの中だけ）
+    if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS && (area !== "plain" || inStreet)) {
       const spot = farSpot(ENTITY_SPAWN_CELLS);
       if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null });
     }
@@ -876,6 +1031,17 @@ import { createWorld, STAIR } from "./three_world.js";
           if (d < bd) { bd = d; activeInteract = p; activeInteractKey = `pi${p.kind}`; }
         }
       }
+    }
+    // plain：東の壁の扉・丘のエレベーター・給水塔の点検口・通り抜け家の鋼鉄の扉（3D の距離 2.4m 以内）
+    if (!activeInteract && area === "plain") {
+      let bd = 240;
+      plainNear((d) => {
+        for (const p of d.pi || []) {
+          if (p.kind === "plain_gate" && plainGateOpen) continue;
+          const dd = Math.hypot(p.p[0] - camX, p.p[1] - (posY + 120), p.p[2] - camZ);
+          if (dd < bd) { bd = dd; activeInteract = p; activeInteractKey = `pi${p.kind}`; }
+        }
+      });
     }
     // 歪な病院：扉の廊下の床（元の壁）の扉。視線の先 2.3m 以内の閉じた扉
     if (!activeInteract && area === "hospital" && gravMode) {
@@ -975,6 +1141,7 @@ import { createWorld, STAIR } from "./three_world.js";
   }
   // 新しいエリアのセル（スタート付近）を読み、世界を作り直す。カメラは呼び出し側で置く
   async function loadArea(next) {
+    next = LEGACY_AREA[next] || next;
     const cells = await fetchChunk(next, 0, 0).catch(() => null);
     if (!cells) return false;
     areaGen++;
@@ -990,6 +1157,7 @@ import { createWorld, STAIR } from "./three_world.js";
     posY = 0; velY = 0; airborne = false; landDip = 0;
     resetGravity();
     hospDoorOpen.clear();
+    resetPlain();
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
     levelPowered = true; hidePeek();
     world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
@@ -1056,7 +1224,7 @@ import { createWorld, STAIR } from "./three_world.js";
       basement += ride.steps;
       areaGen++;
       world.resetWorld();
-      cellMap.clear(); fetchedArea.clear(); mountedCells.clear(); lastChunkKey = "";
+      cellMap.clear(); fetchedArea.clear(); mountedCells.clear(); lastChunkKey = ""; resetPlain();
       area = ride.next;
       obs.areas.add(area);
       registerCells(ride.cells);
@@ -1089,7 +1257,8 @@ import { createWorld, STAIR } from "./three_world.js";
     phase = kind === "fall" ? "fall" : "caught";
     keys.clear();
     // lift：駐車場の屋上のエレベーター（扉が閉まり、▲ のまま降りて別エリアへ）
-    if (kind === "fall") { obs.falls++; playFall(); } else if (kind === "lift") { obs.rides++; playDing(); playMotor(2.2); } else { obs.contacts++; playCaught(); }
+    // door：平野の給水塔の点検口・通り抜け家の鋼鉄の扉（開けた先の暗闇へ入って別エリアへ）
+    if (kind === "fall") { obs.falls++; playFall(); } else if (kind === "lift") { obs.rides++; playDing(); playMotor(2.2); } else if (kind === "door") { obs.rides++; } else { obs.contacts++; playCaught(); }
     trans = { kind, t0: performance.now(), next: pickArea(), loaded: false, failed: false };
     hideEntity();
     if (blackout) {
@@ -1353,6 +1522,9 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "elevator") { callElevator(it); return; }
     if (it.kind === "slide") { startSlide(cellMap.get(key)?.slide); return; }
     if (it.kind === "roof_lift") { if (phase === "play") { world.pressElevator(); startTransition("lift"); } return; }
+    if (it.kind === "plain_gate") { if (!plainGateOpen) { plainGateOpen = true; world.openPlainGate(); playDoor(true, true); } return; }
+    if (it.kind === "plain_lift") { if (phase === "play") { world.pressElevator(); startTransition("lift"); } return; }
+    if (it.kind === "plain_door") { if (phase === "play") { playDoor(true, true); startTransition("door"); } return; }
     if (it.kind === "hdoor") { hospDoorOpen.add(it.i); world.openHDoor(it.i); playDoor(true); return; }
     if (it.kind === "elev_wing") { world.pressElevator(); flashPrompt("……ランプは点いたが、何も来ない"); return; }
     if (it.kind === "book") { openBook("aozora"); return; }
@@ -1390,7 +1562,7 @@ import { createWorld, STAIR } from "./three_world.js";
     stamp: "判読不能", stampKind: "lost" });
   function fmtTime(sec) { const m = Math.floor(sec / 60), s = Math.floor(sec % 60); return `${m} 分 ${String(s).padStart(2, "0")} 秒`; }
   function logText(e, own) {
-    const areas = (e.areas || []).map((a) => AREA_NAME[a] || a).join("、");
+    const areas = (e.areas || []).map((a) => AREA_NAME[LEGACY_AREA[a] || a] || a).join("、");
     return [
       `観測開始　${e.started || "—"}`,
       `滞在時間　${fmtTime(e.t || 0)}`,
@@ -1400,7 +1572,7 @@ import { createWorld, STAIR } from "./three_world.js";
       `融合体との接触　${e.contacts || 0} 回`,
       `落下　${e.falls || 0} 回　昇降機　${e.rides || 0} 回`,
       `経由した階層　${areas || "—"}`,
-      `最終観測地点　${AREA_NAME[e.area] || "—"}`,
+      `最終観測地点　${AREA_NAME[LEGACY_AREA[e.area] || e.area] || "—"}`,
       own ? "（この記録は現在も書き足されている）" : `最終更新　${e.updated || "—"}`,
     ].join("\n");
   }
@@ -1594,7 +1766,7 @@ import { createWorld, STAIR } from "./three_world.js";
   // 雨（帯域のノイズ）と風（低域のノイズを揺らす）：駐車場で、天気が rain / storm のとき（風は風速に応じて）
   let rainGain = null, windGain = null, windLfo = null;
   function updateWeatherAudio() {
-    const out = area === "parking" && phase !== "intro";
+    const out = (area === "parking" || area === "plain") && phase !== "intro";
     const rainL = out ? ({ rain: 0.05, storm: 0.09 }[weatherSky] || 0) : 0;
     const windL = out ? Math.min(0.06, 0.008 + weatherWind * 0.0018) : 0;
     weatherAudio = { rain: rainL, wind: +windL.toFixed(4), ctx: !!audioCtx };
@@ -1811,6 +1983,10 @@ import { createWorld, STAIR } from "./three_world.js";
         }
         checkHospZones(_mv.x, _mv.y, _mv.z);
       }
+      if (area === "plain" && phase === "play") {
+        if (!gravMode) setGravityUp(0, 1, 0);
+        checkPlainWarps();
+      }
       if (area === "hospital" && phase === "play") {
         // 3F・3F だけのマスは従来の判定（1F・2F の床しか知らない）では扱えないので、回転重力の判定（上は +Y のまま）へ移す
         if (!gravMode && (posY > FLOOR_H + 60 || cellAt()?.hv)) setGravityUp(0, 1, 0);
@@ -1858,6 +2034,13 @@ import { createWorld, STAIR } from "./three_world.js";
     // ムービーを ms の時点で止める（null で再開）。輝度の実測用
     freezeMovie(ms) { if (phase !== "intro") return; if (!movie) startMovie(); if (ms == null) { movie.t0 = performance.now() - movie.freeze; delete movie.freeze; } else movie.freeze = ms; },
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
+    areas: () => ["lobby", ...AREAS],
+    // 平野：読み込んでいるチャンク・地面・扉・時刻と天気
+    plain: () => ({ ...world.plainInfo(), active: plainChunks.size, loading: plainLoading.size, stat: { ...plainStat }, gateOpen: plainGateOpen,
+      chunk: plainKeyOf(camX, camZ), ground: plainGround(camX, camZ), pos: [Math.round(camX), Math.round(posY), Math.round(camZ)],
+      weather: { sky: weatherSky, wind: weatherWind, source: boot.ctx?.weather?.source || "", audio: weatherAudio } }),
+    plainChunk: (cx, cz) => { const d = plainChunks.get(`${cx},${cz}`); return d ? { stats: d.stats, items: d.items.map((i) => ({ t: i.t, o: i.o, ry: i.ry })), pi: d.pi, hw: d.hw, holes: d.holes, roads: d.roads } : null; },
+    setPlainTime: (t) => world.setPlainTime(t),
     findWakeSpot,
     setStamina(v) { stamina = v; exhausted = v <= 1; },
     // プール：スライダー（滑走中の状態・最後の着水）、波紋の発生源の数

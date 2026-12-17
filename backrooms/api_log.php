@@ -21,7 +21,7 @@ header('Cache-Control: no-store');
  * どちらも無い・通信できないときは cache/observations.json（Cloud Run ではインスタンスごとの一時領域）。応答の store に実際の保存先。
  * 無限図書館の閲覧台（log_desk）・観測記録の棚から、他のテスターの記録を本として読む（app.js の openBook("logs")）。
  */
-const OBS_AREAS = ['lobby', 'library', 'pool', 'hospital', 'parking', 'dreamcore', 'culdesac'];
+const OBS_AREAS = ['lobby', 'library', 'pool', 'hospital', 'parking', 'plain'];   // 確定の全 6 エリア
 const OBS_STATUS = ['observing', 'lost'];
 const OBS_MAX = 200;
 const OBS_STALE = 600;
