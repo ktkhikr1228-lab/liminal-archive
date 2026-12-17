@@ -198,16 +198,14 @@ function hosp_build(int $seed): array
     foreach (['exam', 'ward'] as $nm) {
         $M['grav'][$nm] = [0, 90, 180, 270][$rnd(4)];
     }
-    // 扉の廊下の 6 枚：正解 1 枚、落とし穴 2〜3 枚、残りは浅い物入れ（左右の翼で同じ並び）
+    // 扉の廊下の 6 枚：落とし穴 2〜3 枚、残りは浅い物入れ（左右の翼で同じ並び。天井へのルートは南端のねじれの廊下に一本化）
     $kinds = array_fill(0, 6, 'closet');
-    $exit = $rnd(6);
-    $kinds[$exit] = 'exit';
-    $rest = array_values(array_diff(range(0, 5), [$exit]));
-    for ($i = count($rest) - 1; $i > 0; $i--) {
+    $order = range(0, 5);
+    for ($i = count($order) - 1; $i > 0; $i--) {
         $j = $rnd($i + 1);
-        [$rest[$i], $rest[$j]] = [$rest[$j], $rest[$i]];
+        [$order[$i], $order[$j]] = [$order[$j], $order[$i]];
     }
-    foreach (array_slice($rest, 0, 2 + $rnd(2)) as $t) {
+    foreach (array_slice($order, 0, 2 + $rnd(2)) as $t) {
         $kinds[$t] = 'trap';
     }
     $M['doorKinds'] = $kinds;
@@ -240,9 +238,11 @@ function hosp_build(int $seed): array
     $solid($E, [1700, $F3, 2040, 2040, $T3, 2052], 'wall');
     $solid($E, [2028, $F3, 2040, 2040, $T3, 2380], 'wall');
     $solid($E, [1700, $T3, 2040, 2040, $T3 + 40, 2380], 'ceil');
-    $solid($E, [1700, $F3 + 96, 2374, 2040, $F3 + 104, 2386], 'rail');
+    // L3 南の手すり：見た目は全幅のまま、90° 壁歩き側（x 1700..1860）だけ当たり判定を外して扉の廊下の左端で引っかからないようにする
+    $solid($E, [1700, $F3 + 96, 2374, 2040, $F3 + 104, 2386], 'rail', false);
+    $solid($E, [1860, $F3 + 96, 2374, 2040, $F3 + 104, 2386], null, true);
     foreach ([1720, 1870, 2020] as $px) {
-        $solid($E, [$px - 3, $F3, 2377, $px + 3, $F3 + 100, 2383], 'rail');
+        $solid($E, [$px - 3, $F3, 2377, $px + 3, $F3 + 100, 2383], 'rail', $px >= 1860);
     }
     $E['render'][] = ['t' => 'light', 'p' => [1870, $T3 - 4, 2210], 'k' => 0.55, 'panel' => [110, 45]];
     // 扉の廊下の床（= 面 x = 1700、y 720..1080）：扉の穴を空けて組む。扉の板は閉じている間だけ当たる
@@ -456,7 +456,7 @@ function hosp_build(int $seed): array
             $M['hd'][$key][] = $d;
         }
     }
-    $M['exitZ'] = $E['exitZ'];
+    $M['exitZ'] = $E['exitZ'] ?? null;
     // 検査用の数：7 API の額縁・受付のモニター、部屋のベッド
     $count = fn(array $L, string $k): int => count(array_filter($L, fn($it) => ($it['k'] ?? '') === $k));
     $M['frames'] = 2 * ($count($E['render'], 'frame') + $count($E['render'], 'reception')) + $count($C['render'], 'frame');
@@ -869,9 +869,9 @@ function hosp_generate_cell(int $seed, int $gx, int $gz): ?array
     }
     if ($kind === 'hall') {
         $extra['skyOpen'] = true;   // 天井は hr（帯・溝・中央）で描く
-        // 東西の壁の高いところにトンネルの出口。南の端（gz 13）にはねじれの廊下からの逆さの連絡通路の口
-        $ez = $M['exitZ'];
-        if (intdiv((int)$ez, HOSP_CS) === $gz && ($gx === 3 || $gx === -3)) {
+        // 南の端（gz 13）にはねじれの廊下からの逆さの連絡通路の口（従来の正解扉トンネルは無効化）
+        $ez = $M['exitZ'] ?? null;
+        if ($ez !== null && intdiv((int)$ez, HOSP_CS) === $gz && ($gx === 3 || $gx === -3)) {
             $dir = $gx > 0 ? 'E' : 'W';
             $u = ($ez - ($gz * HOSP_CS + HOSP_CS / 2)) / 100;
             $extra['holes'] = (object)[$dir => [$u - HOSP_DOOR_W / 200, $u + HOSP_DOOR_W / 200, HOSP_DOOR_Y0 / 100, HOSP_DOOR_Y1 / 100]];

@@ -4633,6 +4633,19 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
   scene.add(entity);
   let entityModel = null;     // 揺らぎアニメーションを掛ける中間のグループ（中に GLB の scene）
   let entityLoaded = "";      // 読み込みの状態（検査用）：""（読み込み中）/ "glb" / "error"
+  let entityMixer = null;     // GLB 収録アニメーション再生用（Idle / Walk / Attack）
+  let entityClips = {};       // { Idle, Walk, Attack }
+  let entityAnimState = "";   // 再生中のクリップ名
+  let entityLastPos = null;   // 移動速度から Walk / Idle を自動判定するための前フレーム座標
+  let entityMoveSpeed = 0;    // 推定移動速度 (m/s)
+  function switchEntityAnim(name, fadeSec = 0.22) {
+    if (!entityMixer || !entityClips[name] || entityAnimState === name) return;
+    const next = entityClips[name];
+    const prev = entityAnimState ? entityClips[entityAnimState] : null;
+    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    if (prev && prev !== next) prev.crossFadeTo(next, fadeSec, false);
+    entityAnimState = name;
+  }
   function applyEntityLook() {
     const dogPic = dogMode && !!dogPlane;
     if (entityModel) entityModel.visible = !dogPic;
@@ -4669,6 +4682,11 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
       entityModel.name = "amalgamation";
       entityModel.add(root);
       entity.add(entityModel);
+      if (g.animations && g.animations.length > 0) {
+        entityMixer = new THREE.AnimationMixer(root);
+        entityClips = Object.fromEntries(g.animations.map((c) => [c.name, entityMixer.clipAction(c)]));
+        switchEntityAnim(entityClips.Idle ? "Idle" : g.animations[0].name, 0);
+      }
       entityLoaded = "glb";
       applyEntityLook();
     }, undefined, (err) => { entityLoaded = "error"; console.warn(`[three_world] ${ENTITY_URL} を読み込めません`, err?.message || err); });
@@ -4676,15 +4694,37 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     entityLoaded = "error";
   }
 
-  function setEntity(visible, xPx, zPx) {
+  function setEntity(visible, xPx, zPx, animHint) {
     entity.visible = visible;
-    if (!visible) return;
-    entity.position.set(xPx * PX, 0, zPx * PX);
+    if (!visible) { entityLastPos = null; entityMoveSpeed = 0; return; }
+    const nx = xPx * PX, nz = zPx * PX;
+    if (entityLastPos) {
+      const dist = Math.hypot(nx - entityLastPos.x, nz - entityLastPos.z);
+      entityMoveSpeed = dist > 1e-4 ? dist : entityMoveSpeed * 0.75;
+    } else {
+      entityMoveSpeed = 0;
+    }
+    entityLastPos = { x: nx, z: nz };
+    entity.position.set(nx, 0, nz);
     entity.rotation.y = Math.atan2(camera.position.x - entity.position.x, camera.position.z - entity.position.z);
+    if (animHint && entityClips[animHint]) switchEntityAnim(animHint);
   }
-  // 揺らぎ：家具の山がきしむように、ゆっくり傾いて沈む（足元は床から離さない）
-  function animateEntity(now) {
+  // モーション更新：ボーンアニメ付き GLB は AnimationMixer（Idle / Walk / Attack 自動切替）、静止 GLB は従来の揺らぎへフォールバック
+  function animateEntity(now, dtr) {
     if (!entity.visible || !entityModel) return;
+    if (entityMixer) {
+      const distCam = Math.hypot(camera.position.x - entity.position.x, camera.position.z - entity.position.z);
+      const want = distCam < 2.6 && entityClips.Attack ? "Attack"
+        : entityMoveSpeed > 0.008 && entityClips.Walk ? "Walk"
+        : entityClips.Idle ? "Idle" : entityAnimState;
+      if (want) switchEntityAnim(want);
+      entityMixer.update(dtr || 0);
+      entityModel.rotation.set(0, 0, 0);
+      entityModel.scale.set(1, 1, 1);
+      entityModel.position.y = 0;
+      entityMoveSpeed *= 0.85;
+      return;
+    }
     const t = now / 1000;
     entityModel.rotation.set(Math.sin(t * 0.9) * 0.025, Math.sin(t * 0.37) * 0.06, Math.sin(t * 1.3 + 1.1) * 0.03, "YXZ");
     entityModel.scale.set(1, 1 - (0.5 + 0.5 * Math.sin(t * 1.7)) * 0.025, 1);
@@ -4794,7 +4834,7 @@ export function createWorld({ container, cellSize, models = null, dogUrl = "" })
     animateRain(dtr);
     animateElevators(dtr);
     animateGlitch(now);
-    animateEntity(now);
+    animateEntity(now, dtr);
     const camKey = `${Math.floor(camera.position.x / CS)},${Math.floor(camera.position.z / CS)}`;
     if (camKey !== shelfCellKey) { shelfCellKey = camKey; shelfDirty = true; }
     if (shelfDirty) composeShelves();
