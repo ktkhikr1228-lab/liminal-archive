@@ -36,4 +36,11 @@ const GAME_TERMINALS = [
         'desc' => '外部サーバー接続ゲーム',
         'url'  => 'https://green-grass-074a8ec00.8.azurestaticapps.net/',
     ],
+    [
+        // 同梱のオリジナルミニゲーム（単一 HTML・外部通信なし）。ローカル・Cloud Run とも同じ相対パス
+        'id'   => 'sublevel-dodge',
+        'name' => 'ARCADE-03 // SUB-LEVEL // DODGE',
+        'desc' => '融合体から逃げ続ける Level 0 の一室',
+        'url'  => 'arcade/sublevel-dodge/index.html',
+    ],
 ];

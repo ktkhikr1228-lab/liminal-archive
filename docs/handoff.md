@@ -10,6 +10,13 @@
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
 
+### 2026-12-17 ゲーム台を 3 本選択式の CRT セレクターに：ARCADE-03 // SUB-LEVEL // DODGE を追加
+- `config.php` の `GAME_TERMINALS` に 3 本目 `sublevel-dodge`（`arcade/sublevel-dodge/index.html`、相対パスなのでローカル・Cloud Run 共通）。ARCADE-01（`BOARD_SHIFT_URL` の切り替え）・ARCADE-02 はそのまま。`index.php` が一覧を `boot.games` で渡す
+- ゲーム台で `[E]` → CRT 画面のバーの下にタブ 3 つ（`#arcade-tabs`）。覗き込んだ台のゲームが最初に選ばれ、タブで iframe の src を切り替える。閉じる（ESC・「台から離れる」）と src を `about:blank` に戻し、タブを空にしてフォーカスを外す。iframe にフォーカスがあると ESC が親に届かないので、同じオリジンのゲームは iframe の keydown を拾い、ARCADE-03 は `postMessage({type:"arcade:close"})` で閉じる（別オリジンの ARCADE-02 はボタンか、親にフォーカスがあるときの ESC）。歩行中は何も表示しない
+- **SUB-LEVEL // DODGE**（単一 HTML、Canvas 2D、外部通信なし）：21×13 マスの Level 0 風の一室（太い壁・くすんだ黄茶・走査線・ビネット）。WASD／矢印で 8 方向、Space で短いダッシュ（0.16 秒・クールタイム 1.6 秒）。融合体（暗い矩形・多角形の寄せ集め、単眼なし）は緩やかに追い、角では軸ごとに滑り、0.6 秒引っかかると（またはまれに）1.1〜1.7 秒壁をすり抜ける。観測片で SCORE +100・ダッシュ即リセット。10 秒ごとに蛍光灯のフリッカー → 敵 +1（上限 5）と障害物の組み替えを交互に（プレイヤー・敵の周りには壁を置かない）。BEST は `localStorage`（`sublevel-dodge-best`）。開始・リトライは Space／クリックのみ。検証用に読み取り専用の `window.__dodge.state()`
+- 実測（headless）：単体 HTTP 200・コンソールエラー 0・404 0。移動キーでは開始せず Space で開始、斜め移動、ダッシュは歩きの約 3 倍、観測片で +100・クールタイム 0、t=10 で敵 1→2＋フリッカー、t=20 で配置 0→1、すり抜け発生、GAME OVER → BEST 保存 → Space／クリックで再開、520×300 でもはみ出し・スクロールなし。本編：歩行中はタブ 0・モーダル非表示、`[E]` でタブ 3 つ、3 本とも iframe の load（01 は「BOARD SHIFT × WORLD API」、02 は別オリジン、03 は「SUB-LEVEL // DODGE」）、03 をクリックで開始 → iframe 内の ESC で閉じて src `about:blank`・歩行に復帰、親の ESC・閉じるボタンも同じ。生成結果（全 6 エリア × シード 2 × 25×25）は HEAD と一致
+- 既知：BOARD SHIFT（リポジトリ直下のアプリ）を新しいセッションで開くと `renderOthello` で TypeError（`st.othelloBoard` が未定義）。今回の変更前から直下で単体表示しても出るもので、今回は触っていない
+
 ### 2026-12-17 明るい独立家屋の通り → ほぼ無限の平野（plain）：旧 dreamcore・culdesac を統合して全 6 エリアに
 - エリアを **確定の全 6 つ**に整理：lobby（固定スタート）・library・pool・hospital・parking・**plain**。`areas.php` の `AREA_IDS`／`AREA_INFO`、`app.js` の `AREAS`／`AREA_NAME`／`HUM`、`api_log.php` の `OBS_AREAS` から dreamcore・culdesac を削除（旧名は `LEGACY_AREA` で plain へ読み替え。古い観測ログの表示も同じ）。three_world.js の旧 2 エリア専用の描画（`addHouse`・`white_doorframe`・`floating_window`・袋小路の街灯）を削除。lobby/library/pool/hospital/parking の生成結果は HEAD と完全一致（シード 11・4242、各 25×25 セル）
 - **生成は `backrooms/plain_map.php`**（`api_plain.php?seed=&c=cx,cz;…` で最大 9 チャンク）。チャンクは 68m 四方（x ∈ [cx·6800−3400, +6800)）、すべて `(seed, cx, cz)` だけで決まる。地形は 4.25m 格子の頂点の高さ（値ノイズ 3 段、通りから 52m かけて起伏が立ち上がる）＋外周 1 つ分の輪（法線をそろえる）。セル（`pl_generate_cell`）は見た目なしの屋外マスで、見た目と当たりはチャンクが持つ

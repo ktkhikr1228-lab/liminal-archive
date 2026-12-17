@@ -1507,9 +1507,46 @@ import { createWorld, STAIR } from "./three_world.js";
     modalOpen = false;
     ["arcade-modal", "can-modal"].forEach((id) => document.getElementById(id)?.classList.add("hidden"));
     const iframe = document.getElementById("arcade-iframe");
-    if (iframe) iframe.src = "about:blank";
+    if (iframe) iframe.src = "about:blank";   // ゲームのループ・音を残さない
+    document.getElementById("arcade-tabs")?.replaceChildren();
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) document.activeElement.blur();
     if (phase === "play" || phase === "ride") lockPointer();
   }
+  // ---- ゲーム台：CRT 画面内のセレクター（3 本）。覗き込んだ台のゲームを最初に選ぶ ----
+  const GAMES = Array.isArray(boot.games) && boot.games.length ? boot.games : [];
+  function selectArcade(t) {
+    document.getElementById("arcade-title").textContent = `${t.name} — ${t.desc}`;
+    document.getElementById("arcade-ext").href = t.url;
+    document.getElementById("arcade-iframe").src = t.url;
+    for (const b of document.querySelectorAll("#arcade-tabs .arcade-tab")) {
+      const on = b.dataset.id === t.id;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    }
+  }
+  function openArcade(term) {
+    const list = GAMES.length ? GAMES : [term];
+    const tabs = document.getElementById("arcade-tabs");
+    tabs.replaceChildren(...list.map((t) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "arcade-tab"; b.dataset.id = t.id; b.textContent = t.name;
+      b.setAttribute("role", "tab");
+      b.addEventListener("click", () => selectArcade(t));
+      return b;
+    }));
+    selectArcade(list.find((t) => t.id === term?.id) || list[0]);
+    document.getElementById("arcade-modal").classList.remove("hidden");
+  }
+  // iframe の中にフォーカスがあると ESC が親に届かない：同じオリジンのゲームは keydown を拾い、同梱ゲームは postMessage で閉じる
+  const arcadeFrame = document.getElementById("arcade-iframe");
+  arcadeFrame?.addEventListener("load", () => {
+    try {
+      arcadeFrame.contentWindow.addEventListener("keydown", (e) => { if (e.key === "Escape" && modalOpen) closeAllModals(); });
+    } catch { /* 別オリジン（ARCADE-02）は ESC ボタン／閉じるボタンで */ }
+  });
+  window.addEventListener("message", (e) => {
+    if (e.origin === location.origin && e.source === arcadeFrame?.contentWindow && e.data?.type === "arcade:close" && modalOpen) closeAllModals();
+  });
   function triggerInteract() {
     if (!activeInteract || modalOpen || bookOpen || paused || (phase !== "play" && phase !== "ride")) return;
     const it = activeInteract, key = activeInteractKey;
@@ -1532,11 +1569,7 @@ import { createWorld, STAIR } from "./three_world.js";
     if (it.kind === "ownlog") { openBook("own"); return; }
     if (it.kind === "arcade") {
       openModal();
-      const t = it.term;
-      document.getElementById("arcade-title").textContent = `${t.name} — ${t.desc}`;
-      document.getElementById("arcade-ext").href = t.url;
-      document.getElementById("arcade-iframe").src = t.url;
-      document.getElementById("arcade-modal").classList.remove("hidden");
+      openArcade(it.term);
     } else if (it.kind === "vending") {
       openModal();
       vendingDispensed.set(key, (vendingDispensed.get(key) || 0) + 1);

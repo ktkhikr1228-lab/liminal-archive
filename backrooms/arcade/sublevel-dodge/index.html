@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUB-LEVEL // DODGE</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0b07; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: pointer; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="cv" tabindex="0" aria-label="SUB-LEVEL // DODGE"></canvas>
+<script>
+"use strict";
+// SUB-LEVEL // DODGE：Level 0 の一室で「融合体」から逃げ続けるオリジナルミニゲーム（外部ライブラリ・外部通信なし）
+(() => {
+  const cv = document.getElementById("cv");
+  const g = cv.getContext("2d");
+  const COLS = 21, ROWS = 13;                 // 部屋のマス（外周は太い壁）
+  const P_R = 0.17, P_SPEED = 4.2;            // プレイヤー（マス単位）
+  const DASH_SPEED = 13, DASH_T = 0.16, DASH_CD = 1.6;
+  const E_R = 0.38, E_SPEED = 1.75, E_MAX = 5;
+  const EVENT_EVERY = 10, FLICKER_T = 0.9;
+  const BEST_KEY = "sublevel-dodge-best";
+  const FONT = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
+
+  // 障害物のレイアウト（外周以外。# が壁）。10 秒ごとのイベントで切り替わる
+  const LAYOUTS = [
+    [
+      ".....................",
+      ".....................",
+      "...##.........##.....",
+      "...##.........##.....",
+      ".....................",
+      "........#####........",
+      ".....................",
+      "........#####........",
+      ".....................",
+      "...##.........##.....",
+      "...##.........##.....",
+      ".....................",
+      ".....................",
+    ],
+    [
+      ".....................",
+      ".....................",
+      ".....#.......#.......",
+      ".....#.......#.......",
+      ".....#...........###.",
+      ".....................",
+      "..####.....#.........",
+      "...........#.........",
+      "...........#...####..",
+      ".......#.............",
+      ".......#.......#.....",
+      ".......#.......#.....",
+      ".....................",
+    ],
+    [
+      ".....................",
+      ".....................",
+      "..##.##.##.##.##.##..",
+      ".....................",
+      ".....................",
+      "...#.............#...",
+      "...#....#...#....#...",
+      "...#.............#...",
+      ".....................",
+      ".....................",
+      "..##.##.##.##.##.##..",
+      ".....................",
+      ".....................",
+    ],
+    [
+      ".....................",
+      ".........#...........",
+      ".........#...........",
+      "...#######...#####...",
+      ".................#...",
+      ".................#...",
+      "....#....#####.......",
+      "....#................",
+      "....#................",
+      "...#####...#######...",
+      "...........#.........",
+      "...........#.........",
+      ".....................",
+    ],
+  ];
+
+  let W = 0, H = 0, dpr = 1, tile = 32, ox = 0, oy = 0;
+  let grid = [];               // true = 壁
+  let layoutIdx = 0;
+  let state = "title";         // title / play / over
+  let player, enemies, shard, time, score, shards, best, dashCd, dashLeft, dashDir, nextEvent, eventCount, flicker, overAt;
+  const keys = new Set();
+  best = +(localStorage.getItem(BEST_KEY) || 0) || 0;
+
+  // ---- 画面サイズ：window に合わせ、部屋全体が収まる大きさのマスにする ----
+  let scan = null;
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = Math.max(1, window.innerWidth); H = Math.max(1, window.innerHeight);
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const top = 30;   // スコア表示の帯
+    tile = Math.max(8, Math.floor(Math.min((W - 16) / COLS, (H - top - 12) / ROWS)));
+    ox = Math.floor((W - tile * COLS) / 2);
+    oy = Math.floor(top + (H - top - tile * ROWS) / 2);
+    // 走査線（2px ごとの薄い横線）
+    scan = document.createElement("canvas");
+    scan.width = 4; scan.height = 3;
+    const s = scan.getContext("2d");
+    s.fillStyle = "rgba(0,0,0,0.16)"; s.fillRect(0, 0, 4, 1);
+    scan = g.createPattern(scan, "repeat");
+  }
+  window.addEventListener("resize", resize);
+
+  // ---- 部屋 ----
+  function buildGrid(idx) {
+    const L = LAYOUTS[idx];
+    grid = [];
+    for (let y = 0; y < ROWS; y++) {
+      const row = [];
+      for (let x = 0; x < COLS; x++) row.push(x === 0 || y === 0 || x === COLS - 1 || y === ROWS - 1 || L[y][x] === "#");
+      grid.push(row);
+    }
+  }
+  const wallAt = (x, y) => x < 0 || y < 0 || x >= COLS || y >= ROWS || grid[y][x];
+  // 円がどこかの壁マスに重なるか
+  function hitsWall(px, py, r) {
+    for (let y = Math.floor(py - r); y <= Math.floor(py + r); y++) {
+      for (let x = Math.floor(px - r); x <= Math.floor(px + r); x++) {
+        if (!wallAt(x, y)) continue;
+        const nx = Math.max(x, Math.min(px, x + 1)), ny = Math.max(y, Math.min(py, y + 1));
+        if ((px - nx) ** 2 + (py - ny) ** 2 < r * r) return true;
+      }
+    }
+    return false;
+  }
+  // 軸ごとに動かす（壁に当たった軸だけ止めるので、角では滑る）
+  function moveCircle(o, dx, dy, r) {
+    let moved = 0;
+    if (dx && !hitsWall(o.x + dx, o.y, r)) { o.x += dx; moved += Math.abs(dx); }
+    if (dy && !hitsWall(o.x, o.y + dy, r)) { o.y += dy; moved += Math.abs(dy); }
+    return moved;
+  }
+  function openTiles(minDistFrom, minDist) {
+    const out = [];
+    for (let y = 1; y < ROWS - 1; y++) for (let x = 1; x < COLS - 1; x++) {
+      if (grid[y][x]) continue;
+      const cx = x + 0.5, cy = y + 0.5;
+      if (minDistFrom && minDistFrom.some((p) => Math.hypot(p.x - cx, p.y - cy) < minDist)) continue;
+      out.push({ x: cx, y: cy });
+    }
+    return out;
+  }
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+  // ---- 融合体：不揃いな暗い矩形・多角形の寄せ集め ----
+  function makeEnemy(x, y) {
+    const parts = [];
+    const n = 6 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < n; i++) {
+      parts.push({
+        a: Math.random() * Math.PI * 2, d: 0.05 + Math.random() * 0.22, w: 0.16 + Math.random() * 0.28, h: 0.1 + Math.random() * 0.34,
+        rot: Math.random() * Math.PI, sp: (Math.random() - 0.5) * 3, ph: Math.random() * 6.3, poly: Math.random() < 0.45,
+        c: ["#15120d", "#211b13", "#2c241a", "#1a1712", "#362c1f"][i % 5],
+      });
+    }
+    return { x, y, parts, phase: 0, stuck: 0, t: Math.random() * 10, speed: E_SPEED * (0.92 + Math.random() * 0.16) };
+  }
+  function spawnEnemy() {
+    const spots = openTiles([player], 7);
+    const s = spots.length ? pick(spots) : pick(openTiles([player], 4));
+    if (s) enemies.push(makeEnemy(s.x, s.y));
+  }
+  function spawnShard() {
+    const spots = openTiles([player, ...enemies], 3);
+    shard = spots.length ? { ...pick(spots), t: 0 } : null;
+  }
+
+  // ---- 開始・終了 ----
+  function start() {
+    layoutIdx = 0;
+    buildGrid(layoutIdx);
+    player = { x: COLS / 2, y: ROWS - 2.5, fx: 0, fy: -1 };
+    enemies = [];
+    time = 0; score = 0; shards = 0; dashCd = 0; dashLeft = 0; dashDir = { x: 0, y: -1 };
+    nextEvent = EVENT_EVERY; eventCount = 0; flicker = 0;
+    spawnEnemy();
+    spawnShard();
+    state = "play";
+    keys.clear();
+  }
+  function gameOver() {
+    state = "over";
+    overAt = performance.now();
+    if (score > best) { best = score; try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) { /* 保存できなくても続ける */ } }
+  }
+  function tryStart() {
+    if (state === "title") start();
+    else if (state === "over" && performance.now() - overAt > 350) start();
+  }
+
+  // ---- 入力 ----
+  const MOVE = { w: [0, -1], arrowup: [0, -1], s: [0, 1], arrowdown: [0, 1], a: [-1, 0], arrowleft: [-1, 0], d: [1, 0], arrowright: [1, 0] };
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (k === "escape") {
+      // 筐体から離れる（親ページのモーダルを閉じる）
+      try { if (window.parent !== window) window.parent.postMessage({ type: "arcade:close" }, location.origin); } catch (err) { /* 単体表示 */ }
+      return;
+    }
+    if (MOVE[k] || k === " ") e.preventDefault();   // 親ページをスクロールさせない
+    if (k === " ") {
+      if (e.repeat) return;
+      if (state !== "play") { tryStart(); return; }
+      if (dashCd <= 0) {
+        let dx = 0, dy = 0;
+        for (const kk of keys) if (MOVE[kk]) { dx += MOVE[kk][0]; dy += MOVE[kk][1]; }
+        if (!dx && !dy) { dx = player.fx; dy = player.fy; }
+        const l = Math.hypot(dx, dy) || 1;
+        dashDir = { x: dx / l, y: dy / l };
+        dashLeft = DASH_T; dashCd = DASH_CD;
+      }
+      return;
+    }
+    if (MOVE[k]) keys.add(k);
+  });
+  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener("blur", () => keys.clear());
+  cv.addEventListener("mousedown", (e) => { e.preventDefault(); cv.focus(); tryStart(); });
+
+  // ---- 更新 ----
+  function update(dt) {
+    if (state !== "play") return;
+    time += dt;
+    // プレイヤー：8 方向
+    let dx = 0, dy = 0;
+    for (const k of keys) if (MOVE[k]) { dx += MOVE[k][0]; dy += MOVE[k][1]; }
+    if (dx || dy) { const l = Math.hypot(dx, dy); player.fx = dx / l; player.fy = dy / l; }
+    if (dashLeft > 0) {
+      const st = Math.min(dt, dashLeft);
+      dashLeft -= st;
+      const n = 4;   // 速いので細かく刻む（壁を抜けない）
+      for (let i = 0; i < n; i++) moveCircle(player, dashDir.x * DASH_SPEED * st / n, dashDir.y * DASH_SPEED * st / n, P_R);
+    } else if (dx || dy) {
+      const l = Math.hypot(dx, dy);
+      moveCircle(player, (dx / l) * P_SPEED * dt, (dy / l) * P_SPEED * dt, P_R);
+    }
+    dashCd = Math.max(0, dashCd - dt);
+    // 融合体：緩やかに追う。引っかかったら一時的に壁をすり抜ける
+    for (const en of enemies) {
+      en.t += dt;
+      const vx = player.x - en.x, vy = player.y - en.y, d = Math.hypot(vx, vy) || 1;
+      const sp = en.speed * (1 + Math.min(0.5, time / 120)) * dt;
+      // ゆらぎ（まっすぐ来ない）
+      const wob = Math.sin(en.t * 1.7) * 0.35;
+      const ux = vx / d * Math.cos(wob) - vy / d * Math.sin(wob), uy = vx / d * Math.sin(wob) + vy / d * Math.cos(wob);
+      if (en.phase > 0) {
+        en.phase -= dt;
+        en.x += ux * sp * 0.8; en.y += uy * sp * 0.8;
+        en.x = Math.max(1 + E_R, Math.min(COLS - 1 - E_R, en.x));
+        en.y = Math.max(1 + E_R, Math.min(ROWS - 1 - E_R, en.y));
+        // 壁の中で終わらない：まだ壁に重なっていれば延長
+        if (en.phase <= 0 && hitsWall(en.x, en.y, E_R * 0.8)) en.phase = 0.15;
+        continue;
+      }
+      const moved = moveCircle(en, ux * sp, uy * sp, E_R * 0.8);
+      en.stuck = moved < sp * 0.35 ? en.stuck + dt : Math.max(0, en.stuck - dt * 2);
+      if (en.stuck > 0.6 || Math.random() < dt * 0.02) { en.phase = 1.1 + Math.random() * 0.6; en.stuck = 0; }
+    }
+    // 観測片
+    if (shard) {
+      shard.t += dt;
+      if (Math.hypot(shard.x - player.x, shard.y - player.y) < 0.45) {
+        score += 100; shards++; dashCd = 0;
+        spawnShard();
+      }
+    } else spawnShard();
+    // 10 秒ごと：蛍光灯のフリッカー → 敵が 1 体増える（上限 5）か、障害物が組み替わる
+    if (time >= nextEvent) {
+      nextEvent += EVENT_EVERY;
+      eventCount++;
+      flicker = FLICKER_T;
+      if (enemies.length < E_MAX && eventCount % 2 === 1) spawnEnemy();
+      else switchLayout();
+    }
+    flicker = Math.max(0, flicker - dt);
+    score = Math.max(score, Math.floor(time * 10) + shards * 100);
+    // 当たり：融合体の本体
+    for (const en of enemies) if (Math.hypot(en.x - player.x, en.y - player.y) < E_R + P_R - 0.06) { gameOver(); break; }
+  }
+  function switchLayout() {
+    layoutIdx = (layoutIdx + 1 + Math.floor(Math.random() * (LAYOUTS.length - 1))) % LAYOUTS.length;
+    buildGrid(layoutIdx);
+    // プレイヤー・敵・観測片と重なる壁は置かない
+    const keep = [player, ...enemies, ...(shard ? [shard] : [])];
+    for (const p of keep) {
+      for (let y = Math.floor(p.y - 1.2); y <= Math.floor(p.y + 1.2); y++) for (let x = Math.floor(p.x - 1.2); x <= Math.floor(p.x + 1.2); x++) {
+        if (x > 0 && y > 0 && x < COLS - 1 && y < ROWS - 1) grid[y][x] = false;
+      }
+    }
+  }
+
+  // ---- 描画 ----
+  const sx = (x) => ox + x * tile, sy = (y) => oy + y * tile;
+  function drawRoom(now) {
+    // 床：くすんだ黄〜茶のカーペット
+    g.fillStyle = "#7d6b3c";
+    g.fillRect(ox, oy, tile * COLS, tile * ROWS);
+    for (let y = 1; y < ROWS - 1; y++) for (let x = 1; x < COLS - 1; x++) {
+      if (grid[y][x]) continue;
+      const n = ((x * 73856093) ^ (y * 19349663)) & 255;
+      g.fillStyle = `rgba(${n & 1 ? "40,30,10" : "200,180,110"},${0.03 + (n % 7) * 0.006})`;
+      g.fillRect(sx(x), sy(y), tile, tile);
+    }
+    // 壁：明るい上面＋暗い側面（太め）
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      if (!grid[y][x]) continue;
+      g.fillStyle = "#4f4220";
+      g.fillRect(sx(x), sy(y), tile, tile);
+      g.fillStyle = "#bfa95e";
+      g.fillRect(sx(x), sy(y), tile, tile - Math.max(2, tile * 0.22));
+      g.fillStyle = "rgba(255,240,180,0.08)";
+      g.fillRect(sx(x), sy(y), tile, Math.max(1, tile * 0.08));
+    }
+    // 天井の蛍光灯の光だまり
+    for (let i = 0; i < 3; i++) {
+      const lx = sx(COLS * (i + 1) / 4), ly = sy(ROWS / 2);
+      const gr = g.createRadialGradient(lx, ly, 0, lx, ly, tile * 6);
+      gr.addColorStop(0, "rgba(255,244,190,0.09)"); gr.addColorStop(1, "rgba(255,244,190,0)");
+      g.fillStyle = gr; g.fillRect(ox, oy, tile * COLS, tile * ROWS);
+    }
+  }
+  function drawEnemy(en, now) {
+    const cx = sx(en.x), cy = sy(en.y), t = now / 1000;
+    g.save();
+    g.globalAlpha = en.phase > 0 ? 0.45 + 0.2 * Math.sin(t * 30) : 1;
+    // 足元の影
+    g.fillStyle = "rgba(0,0,0,0.25)";
+    g.beginPath(); g.ellipse(cx, cy + tile * 0.12, tile * E_R * 1.1, tile * E_R * 0.6, 0, 0, Math.PI * 2); g.fill();
+    for (const p of en.parts) {
+      const a = p.a + Math.sin(t * 1.3 + p.ph) * 0.5, d = (p.d + Math.sin(t * 2.1 + p.ph) * 0.05) * tile;
+      g.save();
+      g.translate(cx + Math.cos(a) * d, cy + Math.sin(a) * d);
+      g.rotate(p.rot + t * p.sp * 0.4 + Math.sin(t * 3 + p.ph) * 0.2);
+      g.fillStyle = p.c;
+      const w = p.w * tile * (1 + Math.sin(t * 4 + p.ph) * 0.12), h = p.h * tile;
+      if (p.poly) {
+        g.beginPath();
+        g.moveTo(-w / 2, -h / 2); g.lineTo(w / 2 * 0.7, -h / 2 * 1.1); g.lineTo(w / 2, h / 3); g.lineTo(-w / 3, h / 2); g.closePath();
+        g.fill();
+      } else g.fillRect(-w / 2, -h / 2, w, h);
+      g.restore();
+    }
+    g.restore();
+  }
+  function drawPlayer(now) {
+    const px = sx(player.x), py = sy(player.y);
+    // 進行方向の薄い指示
+    g.strokeStyle = "rgba(255,255,255,0.28)";
+    g.lineWidth = Math.max(1, tile * 0.05);
+    g.beginPath(); g.moveTo(px + player.fx * tile * 0.26, py + player.fy * tile * 0.26); g.lineTo(px + player.fx * tile * 0.5, py + player.fy * tile * 0.5); g.stroke();
+    if (dashLeft > 0) { g.fillStyle = "rgba(255,255,255,0.18)"; g.beginPath(); g.arc(px - dashDir.x * tile * 0.3, py - dashDir.y * tile * 0.3, tile * P_R, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = "#f8f6ee";
+    g.beginPath(); g.arc(px, py, tile * P_R, 0, Math.PI * 2); g.fill();
+    // ダッシュ可能かどうか（点の周りの細い輪）
+    if (dashCd <= 0) { g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 1; g.beginPath(); g.arc(px, py, tile * (P_R + 0.08), 0, Math.PI * 2); g.stroke(); }
+  }
+  function drawShard(now) {
+    if (!shard) return;
+    const t = now / 1000, s = tile * (0.16 + Math.sin(t * 5) * 0.02), x = sx(shard.x), y = sy(shard.y);
+    const gr = g.createRadialGradient(x, y, 0, x, y, tile * 0.7);
+    gr.addColorStop(0, "rgba(210,245,255,0.45)"); gr.addColorStop(1, "rgba(210,245,255,0)");
+    g.fillStyle = gr; g.fillRect(x - tile, y - tile, tile * 2, tile * 2);
+    g.save(); g.translate(x, y); g.rotate(t * 1.5);
+    g.fillStyle = "#e9fbff"; g.fillRect(-s / 2, -s / 2, s, s);
+    g.restore();
+  }
+  const pad = (n, w) => String(Math.floor(n)).padStart(w, "0");
+  function drawUI() {
+    g.font = `12px ${FONT}`;
+    g.textBaseline = "top";
+    g.fillStyle = "rgba(236,226,190,0.7)";
+    g.textAlign = "left";
+    g.fillText(`TIME ${(time || 0).toFixed(1).padStart(5, "0")}`, ox + 2, 9);
+    g.textAlign = "right";
+    g.fillText(`SCORE ${pad(score || 0, 5)}   BEST ${pad(best, 5)}`, ox + tile * COLS - 2, 9);
+  }
+  function center(lines) {
+    g.fillStyle = "rgba(10,8,4,0.55)";
+    g.fillRect(0, 0, W, H);
+    g.textAlign = "center"; g.textBaseline = "middle";
+    lines.forEach(([txt, size, a], i) => {
+      g.font = `${size}px ${FONT}`;
+      g.fillStyle = `rgba(240,230,195,${a})`;
+      g.fillText(txt, W / 2, H / 2 + (i - (lines.length - 1) / 2) * size * 1.9);
+    });
+  }
+  function drawCRT(now) {
+    g.fillStyle = scan; g.fillRect(0, 0, W, H);
+    const v = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+    v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.5)");
+    g.fillStyle = v; g.fillRect(0, 0, W, H);
+  }
+  function draw(now) {
+    g.fillStyle = "#0d0b07"; g.fillRect(0, 0, W, H);
+    if (state === "title") {
+      if (!grid.length) buildGrid(0);
+      drawRoom(now);
+      center([["SUB-LEVEL // DODGE", Math.max(16, Math.min(34, W / 22)), 0.92], ["CLICK OR PRESS SPACE", 12, 0.55 + 0.3 * Math.sin(now / 400)]]);
+      drawCRT(now);
+      return;
+    }
+    drawRoom(now);
+    drawShard(now);
+    for (const en of enemies) drawEnemy(en, now);
+    drawPlayer(now);
+    // 蛍光灯のフリッカー：短い暗転と点滅
+    if (flicker > 0) {
+      const k = flicker / FLICKER_T;
+      const on = Math.sin(now * 0.09) > 0.1 || Math.random() < 0.15;
+      g.fillStyle = `rgba(0,0,0,${on ? 0.25 * k : 0.82 * Math.min(1, k * 1.6)})`;
+      g.fillRect(0, 0, W, H);
+    }
+    drawUI();
+    if (state === "over") center([["GAME OVER", Math.max(16, Math.min(30, W / 24)), 0.92], [`SCORE ${pad(score, 5)}   BEST ${pad(best, 5)}`, 12, 0.75], ["CLICK OR PRESS SPACE", 12, 0.55]]);
+    drawCRT(now);
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    update(dt);
+    draw(now);
+    requestAnimationFrame(loop);
+  }
+  resize();
+  buildGrid(0);
+  requestAnimationFrame(loop);
+
+  // 検証用（読み取りのみ）
+  window.__dodge = {
+    state: () => ({ state, time: +(time || 0).toFixed(2), score: score || 0, best, shards: shards || 0, enemies: enemies ? enemies.length : 0,
+      layout: layoutIdx, dashCd: +(dashCd || 0).toFixed(2), player: player ? { x: +player.x.toFixed(2), y: +player.y.toFixed(2) } : null,
+      shard: shard ? { x: shard.x, y: shard.y } : null, phasing: enemies ? enemies.filter((e) => e.phase > 0).length : 0,
+      en: enemies ? enemies.map((e) => ({ x: +e.x.toFixed(2), y: +e.y.toFixed(2), ph: e.phase > 0 })) : [], flicker: +(flicker || 0).toFixed(2),
+      canvas: [cv.width, cv.height], view: [W, H] }),
+  };
+})();
+</script>
+</body>
+</html>

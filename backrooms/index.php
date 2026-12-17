@@ -29,6 +29,8 @@ $bootData = [
     'cells'     => $initialCells,
     'ctx'       => $ctx,
     // assets/models/ にある GLB の一覧（three_world.js は一覧にあるものだけ読み、無ければ手続き家具に切り替える）
+    // ゲーム台の CRT セレクターに並べる 3 本
+    'games'     => GAME_TERMINALS,
     'models'    => array_values(array_map('basename', glob(__DIR__ . '/assets/models/*.glb') ?: [])),
 ];
 $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
@@ -116,6 +118,7 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
           <button type="button" class="btn-chip btn-danger" id="arcade-close">台から離れる (ESC)</button>
         </div>
       </div>
+      <div class="arcade-tabs" id="arcade-tabs" role="tablist" aria-label="ゲームを選ぶ"></div>
       <iframe id="arcade-iframe" class="arcade-iframe" src="about:blank" title="Arcade Game" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
     </div>
   </div>

@@ -208,6 +208,14 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 .modal-title { color: #22d3ee; font-weight: 800; font-size: 0.86rem; }
 .modal-actions { display: flex; gap: 8px; }
 .arcade-iframe { flex: 1; width: 100%; border: none; background: #090b10; }
+/* CRT 画面内のゲーム切り替え（筐体を覗き込んでいる間だけ表示） */
+.arcade-tabs { display: flex; gap: 6px; padding: 6px 14px; background: #0b1220; border-bottom: 1px solid #1e293b; overflow-x: auto; }
+.arcade-tab {
+  font-family: inherit; cursor: pointer; border-radius: 3px; white-space: nowrap;
+  background: #0f172a; color: #94a3b8; border: 1px solid #1e293b; font-size: 0.7rem; padding: 4px 10px; letter-spacing: 0.04em;
+}
+.arcade-tab:hover { color: #22d3ee; border-color: #22d3ee; }
+.arcade-tab.active { color: #0b0f17; background: #22d3ee; border-color: #22d3ee; font-weight: 700; }
 .btn-chip, .btn-main, .btn-sub { font-family: inherit; cursor: pointer; border-radius: 3px; }
 .btn-chip {
   background: #111827; color: var(--ink); border: 1px solid var(--border);
