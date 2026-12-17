@@ -164,18 +164,69 @@ body.paused .crosshair, body.paused .interact-prompt { opacity: 0; }
 }
 .book-stamp:empty { display: none; }
 .book-stamp[data-kind="lost"] { border-color: rgba(60, 60, 60, .7); color: rgba(60, 60, 60, .8); }
+.book-stamp[data-kind="archived"] { border-color: rgba(52, 62, 110, .75); color: rgba(52, 62, 110, .85); }
 .book-close {
   position: absolute; right: 18px; top: 12px; background: none; border: none; cursor: pointer;
   font: inherit; font-size: 0.72rem; color: #7a6a52; letter-spacing: 0.08em;
 }
 
-/* ====== 終わり（ESC メニューの「探索を終える」だけ） ====== */
+/* ====== 終わりの演出：開いた本の上へ落ち、本が閉じる（CSS 3D） ====== */
+.book-fall {
+  position: fixed; inset: 0; z-index: 44; overflow: hidden; pointer-events: none;
+  background: #020202; opacity: 0; transition: opacity .4s ease;
+}
+.book-fall.bf-on { opacity: 1; }
+.bf-stage {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  perspective: 1300px; perspective-origin: 62% 18%;   /* 少し右上から見下ろす（閉じていくページが真横の線にならない） */
+}
+.bf-book {
+  position: relative; width: min(1180px, 112vw); height: min(820px, 122vh);
+  transform-style: preserve-3d; transform-origin: 50% 60%; transform: translateY(6%) rotateX(20deg);
+}
+/* 落下：下から迫る本へ吸い込まれる（加速して着地） */
+.book-fall[data-kind="archived"].bf-on .bf-book { animation: bfFall .95s cubic-bezier(.55, 0, .9, .45) both; }
+.book-fall[data-kind="manual"].bf-on .bf-book { animation: bfAppear .5s ease-out both; }
+.book-fall.bf-landed[data-kind="archived"] .bf-stage { animation: bfLand .35s ease-out; }
+@keyframes bfFall {
+  from { transform: translateY(60%) rotateX(58deg) scale(.16); }
+  to   { transform: translateY(6%) rotateX(20deg); }
+}
+@keyframes bfAppear { from { opacity: 0; transform: translateY(6%) rotateX(20deg) scale(.96); } to { opacity: 1; transform: translateY(6%) rotateX(20deg); } }
+@keyframes bfLand { 0% { transform: translateY(0); } 30% { transform: translateY(9px); } 100% { transform: translateY(0); } }
+.bf-page {
+  position: absolute; top: 0; width: 50%; height: 100%;
+  transform-style: preserve-3d; transition: transform 1.4s cubic-bezier(.45, .05, .3, 1);
+}
+.bf-left { left: 0; transform-origin: 100% 50%; }
+.bf-right { right: 0; transform-origin: 0 50%; }
+.bf-face { position: absolute; inset: 0; backface-visibility: hidden; transition: filter 1.4s ease; }
+.book-fall[data-kind="archived"].bf-on .bf-face { animation: bfDim .95s ease-in both; }
+@keyframes bfDim { from { filter: brightness(.25); } to { filter: brightness(1); } }
+.bf-front {
+  background: linear-gradient(90deg, #e9e0c8, #f1e9d4 12%, #efe6cf 88%, #ddd2b6);
+  color: var(--paper-ink); box-sizing: border-box; padding: 10% 9% 0;
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+}
+.bf-left .bf-front { background: linear-gradient(90deg, #ddd2b6, #efe6cf 10%, #f1e9d4 86%, #cfc3a5); box-shadow: inset -26px 0 40px -20px rgba(60,45,25,.45); }
+.bf-right .bf-front { background: linear-gradient(90deg, #cfc3a5, #f1e9d4 14%, #efe6cf 90%, #ddd2b6); box-shadow: inset 26px 0 40px -20px rgba(60,45,25,.45); }
+.bf-front pre { margin: 0; font: inherit; font-size: clamp(.8rem, 1.6vw, 1.15rem); line-height: 2.1; white-space: pre-wrap; opacity: .82; }
+.bf-back { transform: rotateY(180deg); background: linear-gradient(135deg, #2a3326, #1b2119); box-shadow: inset 0 0 0 10px #232b20, inset 0 0 0 12px #6b6a4a; }
+.bf-spine { position: absolute; left: 50%; top: 0; width: 2px; height: 100%; margin-left: -1px; background: rgba(60,45,25,.35); }
+/* 閉じる：左右のページが背表紙へ向かって起き上がり、表紙どうしが合わさる。
+   .bf-book に filter を掛けると preserve-3d が平らになるので、暗くするのはページの面だけ */
+.book-fall.bf-closing .bf-left { transform: rotateY(89.5deg); }
+.book-fall.bf-closing .bf-right { transform: rotateY(-89.5deg); }
+.book-fall.bf-closing .bf-face { filter: brightness(.5); }
+.book-fall.bf-shut .bf-stage { transition: opacity .6s ease; opacity: 0; }
+
+/* ====== 終わり（全 6 層踏破・ESC の「探索を終える」） ====== */
 .ending {
   position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
-  background: rgba(3, 4, 3, .86); animation: fadeIn 1.6s ease;
+  background: rgba(2, 2, 2, .94); animation: fadeIn 1.6s ease;
 }
 .ending-card {
-  position: relative; width: min(560px, 92vw); padding: 30px 34px 26px;
+  position: relative; width: min(560px, 92vw); padding: 30px 34px 26px; max-height: 94vh; overflow-y: auto; box-sizing: border-box;
   background: var(--paper); color: var(--paper-ink);
   font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
   box-shadow: 0 30px 80px rgba(0,0,0,.7);

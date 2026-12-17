@@ -1161,6 +1161,9 @@ import { createWorld, STAIR } from "./three_world.js";
   }
 
   // ---- エリアの入れ替え ----
+  // 全 6 層（開始の lobby を含む）を訪れたあとの次の遷移は、別のエリアではなく本のエンディングへ
+  const ALL_AREAS = ["lobby", ...AREAS];
+  const allVisited = () => ALL_AREAS.every((a) => obs.areas.has(a));
   function pickArea() {
     const pool = AREAS.filter((a) => a !== area);
     return pool[Math.floor(Math.random() * pool.length)];
@@ -1214,6 +1217,7 @@ import { createWorld, STAIR } from "./three_world.js";
     const lz = camZ - (cab?.gz ?? 0) * CS;
     if (!cab || cellAt() !== cab) { flashPrompt("……かごの中に入らないと動かない"); return; }
     if (lz > CS - 75) { flashPrompt("……扉から少し離れる"); return; }
+    if (allVisited()) { endRun("archived"); return; }
     world.pressElevator();
     world.setElevatorDoor(cabKey, false);
     playDing();
@@ -1280,6 +1284,7 @@ import { createWorld, STAIR } from "./three_world.js";
   let trans = null;           // { kind, t0, next }
   function startTransition(kind) {
     if (trans || phase !== "play") return;
+    if (allVisited()) { endRun("archived"); return; }
     phase = kind === "fall" ? "fall" : "caught";
     keys.clear();
     // lift：駐車場の屋上のエレベーター（扉が閉まり、▲ のまま降りて別エリアへ）
@@ -1710,22 +1715,54 @@ import { createWorld, STAIR } from "./three_world.js";
     else if (!document.hidden && phase !== "intro" && phase !== "ended") sendLog("observing");
   });
 
-  // ---- 終わり：ESC メニューの「探索を終える」だけ（エリア間の探索は終わりなく続く） ----
-  function endRun() {
+  // ---- 終わり：本にされて無限図書館へ収められる ----
+  // archived：全 6 層を巡ったあとの次の遷移で、巨大な開いた本の上へ落ち、本が閉じる
+  // manual：ESC メニューの「探索を終える」。落下は無く、開いた本が閉じるだけ
+  const ENDING_TEXT = {
+    archived: { title: "一冊として保管された",
+      lead: "全 6 層を巡った末、落ちた先は見開きの大きな本だった。ページが閉じ、あなたの歩みは無限図書館の書架へ収められた。" },
+    manual: { title: "記録は閉じられた",
+      lead: "ここで探索を終えた。途中までの歩みは一冊の記録として無限図書館の書架へ収められた。" },
+  };
+  // 本が閉じた音：紙のあおり（バサッ）と、低く短い着地（ドン）。master を通すので音量設定・0 でミュートに従う
+  const playBookShut = () => { burst(1400, 0.7, 0.22, 0.03, 0.22, "bandpass"); setTimeout(() => { tone(64, 38, 0.45, 0.006, 0.55); burst(220, 0.8, 0.3, 0.004, 0.3, "lowpass"); }, 70); };
+  let endingKind = null;
+  function endRun(kind = "manual") {
     if (phase === "ended") return;
+    if (kind !== "archived") kind = "manual";
+    endingKind = kind;
     phase = "ended";
     setPaused(false);
     keys.clear();
     hideEntity();
     sendLog("lost");
     if (document.pointerLockElement) document.exitPointerLock();
-    document.getElementById("ending-title").textContent = "観測を終了した";
-    document.getElementById("ending-lead").textContent = "ここで記録は途切れる。機関の記録には「通信途絶」と残る。";
-    document.getElementById("ending-log").textContent = logText({ ...ownEntry(), started: startedAt }, false).replace(/最終更新.*$/, "");
+    const text = ENDING_TEXT[kind];
+    const log = logText({ ...ownEntry(), started: startedAt }, false).replace(/\n?最終更新.*$/, "");
+    document.getElementById("ending-title").textContent = text.title;
+    document.getElementById("ending-lead").textContent = text.lead;
+    document.getElementById("ending-log").textContent = log;
     const st = document.getElementById("ending-stamp");
-    st.textContent = "通信途絶";
-    st.dataset.kind = "lost";
-    document.getElementById("ending")?.classList.remove("hidden");
+    st.textContent = "収蔵済";
+    st.dataset.kind = "archived";
+    // 見開きのページに観測記録を書く（左に前半・右に後半）
+    const lines = log.split("\n"), half = Math.ceil(lines.length / 2);
+    const fall = document.getElementById("book-fall");
+    const showEnding = () => document.getElementById("ending")?.classList.remove("hidden");
+    if (!fall) { showEnding(); return; }
+    document.getElementById("bf-log-l").textContent = lines.slice(0, half).join("\n");
+    document.getElementById("bf-log-r").textContent = lines.slice(half).join("\n");
+    // 時間（ms）：落下 0.95 秒 → 着地して読ませる 1.1 秒 → 閉じる 1.4 秒 → 暗闇 0.6 秒 → 終了画面
+    const fallMs = kind === "archived" ? 950 : 500, closeAt = fallMs + 1100, shutAt = closeAt + 1400;
+    fall.dataset.kind = kind;
+    fall.classList.remove("hidden");
+    void fall.offsetWidth;
+    fall.classList.add("bf-on");
+    const step = (ms, fn) => setTimeout(fn, ms);
+    step(fallMs, () => { fall.classList.add("bf-landed"); if (kind === "archived") playThud(); });
+    step(closeAt, () => { fall.classList.add("bf-closing"); playPage(); });
+    step(shutAt, () => { fall.classList.add("bf-shut"); playBookShut(); });
+    step(shutAt + 600, showEnding);
   }
   document.getElementById("btn-again")?.addEventListener("click", () => location.reload());
 
@@ -1762,7 +1799,7 @@ import { createWorld, STAIR } from "./three_world.js";
   document.getElementById("btn-resume")?.addEventListener("click", resume);
   document.getElementById("btn-settings")?.addEventListener("click", () => showPausePane("settings"));
   document.getElementById("btn-settings-back")?.addEventListener("click", () => showPausePane("main"));
-  document.getElementById("btn-quit")?.addEventListener("click", endRun);
+  document.getElementById("btn-quit")?.addEventListener("click", () => endRun("manual"));
 
   const bindRange = (id, labelId, get, set, fmt) => {
     const el = document.getElementById(id), lb = document.getElementById(labelId);
@@ -2095,6 +2132,7 @@ import { createWorld, STAIR } from "./three_world.js";
     freezeMovie(ms) { if (phase !== "intro") return; if (!movie) startMovie(); if (ms == null) { movie.t0 = performance.now() - movie.freeze; delete movie.freeze; } else movie.freeze = ms; },
     transition: (k) => startTransition(k), loadArea: (a) => loadArea(a), endRun, sendLog,
     areas: () => ["lobby", ...AREAS],
+    visited: () => [...obs.areas], endingKind: () => endingKind,
     // 平野：読み込んでいるチャンク・地面・扉・時刻と天気
     plain: () => ({ ...world.plainInfo(), active: plainChunks.size, loading: plainLoading.size, stat: { ...plainStat }, gateOpen: plainGateOpen,
       chunk: plainKeyOf(camX, camZ), ground: plainGround(camX, camZ), pos: [Math.round(camX), Math.round(posY), Math.round(camZ)],

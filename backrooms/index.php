@@ -154,8 +154,19 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
     </div>
   </div>
 
-  <!-- 終わり（ESC メニューの「探索を終える」だけ）：観測記録を 1 枚だけ見せる -->
-  <div class="ending hidden" id="ending" role="dialog" aria-modal="true" aria-label="観測終了">
+  <!-- 終わりの演出：巨大な開いた本の上へ落ち、見開きが閉じる（全 6 層踏破＝archived／ESC の途中終了＝manual） -->
+  <div class="book-fall hidden" id="book-fall" aria-hidden="true">
+    <div class="bf-stage">
+      <div class="bf-book">
+        <div class="bf-page bf-left"><div class="bf-face bf-front"><pre id="bf-log-l"></pre></div><div class="bf-face bf-back"></div></div>
+        <div class="bf-page bf-right"><div class="bf-face bf-front"><pre id="bf-log-r"></pre></div><div class="bf-face bf-back"></div></div>
+        <div class="bf-spine"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 終わり：本にされて無限図書館の書架へ収められた。観測記録を 1 枚だけ見せる -->
+  <div class="ending hidden" id="ending" role="dialog" aria-modal="true" aria-label="収蔵">
     <div class="ending-card">
       <h2 id="ending-title"></h2>
       <p id="ending-lead"></p>

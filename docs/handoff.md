@@ -5,10 +5,17 @@
 - GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
 - Level 0 は docs/stage_map_v5 の 48×48 有限マップ（`backrooms/lobby_map.php`。Solid-First＋重み付き A* の細廊下。地下倉庫 → 鉄扉 → 4×5 の開始部屋 → 案内テープのロング廊下、高天井の吹き抜け・柱の大広間・低天井の小部屋と白いベッド・スケール崩壊廊下・2 階建ての棟・ELV ▲1F）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
 - エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などでランダムな別エリアへ
+- 終わり方は 2 つ：全 6 層を訪れたあとの次の遷移で `endRun("archived")`（巨大な開いた本へ落ち、本が閉じる）、ESC の「探索を終える」で `endRun("manual")`。どちらも `sendLog("lost")` で観測記録の棚に残り、スタンプは「収蔵済」
 - 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる
 - プレイ中は HUD なし（中央の点と [E] の案内だけ）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
+
+### 2026-12-17 全 6 層踏破のエンディング（開いた本へ落ち、本が閉じて無限図書館に保管される）
+- **発火**（app.js）：訪れたエリアは従来の `obs.areas`（開始の lobby を含む）。`allVisited()` が真のとき、`startTransition`（床の穴・縦穴・排水口・捕獲・屋上／平野のエレベーター・鋼鉄の扉）と `startRide`（ロビーのエレベーター。かごに入って ▲ を押した時点）の入口で別エリアを作らず `endRun("archived")` へ。ESC の「探索を終える」は `endRun("manual")`（以前は click の Event がそのまま引数に入っていた）
+- **演出**（index.php の `#book-fall`・style.css の `.bf-*`、CSS 3D）：暗転して本が下から迫る（`bfFall` 0.95 秒、着地で `playThud`）→ 生成りの見開きに観測記録（`logText` を左右に分けて）→ 左右のページが背表紙へ向かって 89.5° 起き上がり、深緑の表紙が合わさる（1.4 秒）→ 閉じた瞬間に「バサッ＋ドン」（`playBookShut`、master 経由で音量設定・0 でミュートに従う）→ 0.6 秒の暗闇 → 終了画面。manual は落下なしで開いた本が現れて閉じる。視点は少し右上から（`perspective-origin: 62% 18%`・本を `rotateX(20deg)`）、真上からだと閉じるページが線にしか見えないため。`.bf-book` に filter を掛けると preserve-3d が平らになるので、暗くするのはページの面（`.bf-face`）だけ
+- **終了画面**：archived「一冊として保管された」／manual「記録は閉じられた」、スタンプ「収蔵済」（`data-kind="archived"` の藍色）、観測記録と「もう一度、地下倉庫へ」。低い画面でカードが切れないよう `max-height: 94vh` でスクロール
+- 実測（headless）：lobby＋4 層を読み込んだ 5 層訪問の状態で落下 → 平野（6 層目）へ普通に移動、エンディングにならない。6 層訪問済みで次の落下 → `archived` の演出が発火し、終了画面の文言・スタンプを確認。ESC → 一時停止メニュー →「探索を終える」で `manual`。どちらも api_log へ `lost` を送信。開いた本・閉じ途中・閉じた後・終了画面をスクリーンショットで確認。コンソールエラー 0、404 0
 
 ### 2026-12-17 歪な病院の拡張・ねじれの廊下（90°→180° 連続反転）・ベッドの寝具
 - 病院だけを変更（lobby/pool/library/parking/plain の生成結果は HEAD と完全一致：3 シード × 29×29 セル × 5 エリア）。東西の完全な鏡像は維持（30 シードで鏡像の差 0、床 40＋天井 40 床、正解の扉 1）
