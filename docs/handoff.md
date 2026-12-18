@@ -4,17 +4,27 @@
 - 描画は Three.js（`backrooms/three_world.js`、r187 を `backrooms/vendor/three/` に同梱）
 - GLB の什器：`backrooms/assets/models/` の GLB（`test_vending.glb`・`desk.glb`・`chair.glb`・`chair_wood.glb`・`sofa_worn.glb`・`cabinet_wood.glb`・`bed_white.glb`・`plant_potted.glb`）。受け口は `FURN_SRC`、無い種類は手続き家具。種類ごとに部品単位の InstancedMesh（`makeInstancer`）で描画し、当たり判定と接地影を付ける
 - Level 0 は docs/stage_map_v5 の 48×48 有限マップ（`backrooms/lobby_map.php`。Solid-First＋重み付き A* の細廊下。地下倉庫 → 鉄扉 → 4×5 の開始部屋 → 出口（東・西・北をシードで選ぶ。`startExit`）→ 案内テープのロング廊下、高天井の吹き抜け・柱の大広間・低天井の小部屋と白いベッド・スケール崩壊廊下・2 階建ての棟・ELV ▲1F）。開始は閉店後のスーパーの地下倉庫（自動の導入ムービー）で、鉄扉を抜けると戻れない。シードはプレイごとにランダム
-- エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などで別エリアへ。行き先は未訪問のエリアだけから抽選（`pickArea`。1 ゲームで同じエリアは二度出ない）
+- エリアは確定の 6 つ（`areas.php`）：lobby（固定スタート）・library・pool・hospital・parking・plain（旧 dreamcore・culdesac を統合）。エレベーター／床の穴／捕獲などで別エリアへ。各エリアのセル (0,-1) の到着のかごは押せず、エレベーターで着いたときだけ開いていて外へ出ると閉じる（本来の出口を探す）。行き先は未訪問のエリアだけから抽選（`pickArea`。1 ゲームで同じエリアは二度出ない）
 - 終わり方は 2 つ：全 6 層を訪れたあとの次の遷移で `endRun("archived")`（3D の演出：暗闇の中で巨大な開いた本へ落ち、左右のページがカメラごと閉じる。`three_world.js` の `startEndingBook`）、ESC の「探索を終える」で `endRun("manual")`。どちらも `sendLog("lost")` で観測記録の棚に残り、スタンプは「収蔵済」
 - 図書館は `layout.php` の共通生成（BSP＋行き止まり＋2 階建ての棟＋BFS）。部屋はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。2 階建ての棟では壁で囲まれた階段室で同じエリアの 2 階（別の間取りの普通のフロア）へ上がれる。開始から 8 マス以上奥の行き止まりの小部屋に「異質な本棚」（`odd_shelf`、[E] で開いて別エリアへ）。開始から 6 マス以上奥の閲覧台の一部に「黒い革の禁書」（`forbidden_desk`、[E] で別エリアへ）
 - 導入ムービーの最後に照明のスイッチは自動で押される（[E] の案内なし）。開始時の場所・階の表示（旧 `.op-time`）は出さない。視線の上下は ±78°（`PITCH_MAX`）
-- 融合体（`app.js` の `updateEntity`）：照明が点いて／エリアに着いて 5 秒（`ENTITY_SPAWN_MS`）で 6 マス以上離れた場所に出る。壁・家具の当たりありで通路を徘徊し、視認（見通し＋前方 ±85°、3.3m 以内は全方向）したときだけ追跡。速さ 徘徊 164・捜索 318・追跡 526 cm/s。駐車場・平野には出ない（`ENTITY_OFF_AREAS`）、見失って 3.5 秒で徘徊へ。モーションは AI が Idle / Walk / Attack を指定
+- 融合体（`app.js` の `updateEntity`）：照明が点いて／エリアに着いて 5 秒（`ENTITY_SPAWN_MS`）で 6 マス以上離れた場所に出る。壁・家具の当たりありで通路を徘徊し、視認（12m 以内・見通し＋前方 ±85°、3.3m 以内は全方向）したときだけ追跡。速さ 徘徊 230・捜索 318・追跡 526 cm/s。徘徊中に 12 マス以上離れたら視界の外の 5〜7 マス先へ置き直し（リーシュ）、8 マス以上離れている間の徘徊は 60% で近づく隣のマスを選ぶ。駐車場・平野には出ない（`ENTITY_OFF_AREAS`）、見失って 3.5 秒で徘徊へ。モーションは AI が Idle / Walk / Attack を指定
 - プールには大きな部屋（5〜6×4〜5 マス・天井 6.2m）が 1〜2 つ。1 つ目の中央の深水の底に「底の見えない穴」があり、縁の塔のスライダー（`void`）か泳いで入ると落ちて別エリアへ。開始の部屋に自販機
 - 落下・捕獲のあとは全エリアで開始地点の近くのベッドの上で目覚める（`findWakeSpot` の 3 段階）
 - 平野は起伏・谷の無い平らな草原（地面は y = 0）。到着は必ず通りの家（12 軒のどれか）の 1F の中。壁で囲んだ通りの壁・扉は青空（`skywall`）
 - プレイ中は HUD なし（中央の点と [E] の案内、左下の控えめな操作ガイド WASD / E / ESC だけ。歩ける間だけ表示）。懐中電灯は廃止。ESC で一時停止メニュー
 - 映像方針：VHS ノイズではなくクリーンな写真リアル。Level 0（ロビー）は実写 PBR（`backrooms/assets/textures/lobby/`）で仕上げ済み
 - ポストプロセス：`EffectComposer` → `RenderPass` → `UnrealBloomPass` → `OutputPass`（r187 の postprocessing を `vendor/three/addons/` に同梱、MIT）
+
+### 2026-12-18 到着のかごを封じる・融合体との遭遇率を上げる
+- ミニゲーム（`arcade/`）・`AnimationMixer` は触っていない
+- **到着のかご**（`areas.php`・`app.js`）：全エリアのセル (0,-1) のかごの `interact`（`elevator_in`「[E] ▲ ボタンを押す」）を null に。着いた直後に背後からすぐ次のエリアへ行けていた。
+  エレベーターで着いたときは扉が開き（`arrivalCabSealed = false`）、プレイヤーがかごの外・敷居から 70cm 以上出たら `sealArrivalCab` で閉じて二度と開かない（`playMotor(0.7)`）。落下・捕獲・扉の到着は最初から閉じたまま。ロビー（`lobby_map.php` のエレベーター）は従来どおり
+- **融合体**（`app.js`）：`ENTITY_DETECT` 700 → 1200、`ENTITY_SPEED_ROAM` 164 → 230（Walk の再生速度は `ENTITY_ANIM_BASE` 164 基準のまま）。
+  リーシュ：追跡していない間、プレイヤーから 12 マス（`ENTITY_LEASH_CELLS`）以上離れたら 1 秒ごとに `leashSpot`（チェビシェフ 5〜7 マス・通れるマス・カメラ前方 ±70° で見通せる場所を除く）へ置き直す。
+  寄せ：8 マス（`ENTITY_DRIFT_CELLS`）以上離れている間の `entPickRoam` は 60% で距離が縮まる隣のマスから選ぶ（なければ従来のランダム）。壁抜けなし
+- 実測（headless）：ロビーのエレベーター → pool：かごの中で扉が開き（k 0.18 → 1）、外へ出ると閉じ（1 → 0.09）、北へ歩いても z = 75 で止まって戻れない。かごの [E] なし。落下で hospital：閉じたまま・interact null。
+  `entityStep` で 13 マス以上先に置くと 1.5 秒以内に 5〜7 マス（チェビシェフ）へ置き直し（library・hospital・pool で 15/15）。9〜11 マス先から 20 秒の徘徊で 18 回中 17 回近づいた（最小 2.9〜10.2 マス）
 
 ### 2026-12-18 試遊の指摘 12 項目：エレベーターの扉・開始部屋の出口・病院のねじれ・駐車場・融合体・目覚めのベッド・操作ガイド・終了画面・図書館の禁書・プールの拡充・3D の終わりの演出
 - ミニゲーム（`arcade/`）・`entity_amalgamation.glb` の `AnimationMixer` は触っていない。リポジトリ直下の BOARD SHIFT（`api/`・`lib/`・`css/`・`js/`・`index.php`）の未コミットの変更は別作業

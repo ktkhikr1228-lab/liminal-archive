@@ -24,7 +24,7 @@ require_once __DIR__ . '/plain_map.php';
  * 図書館は Level 0 と同じ 24×24 区画の非対称 BSP（layout.php の reg_build）をエリアのパラメータで回す。
  * 部屋と廊下はすべて壁で囲み、1 マス幅の出入口だけでつなぐ。プール＋地下貯水池は pool_map.php、病院は hospital_map.php の有限マップ。
  * 区画の中には 2 階建ての棟（1 階の上に別の間取りの 2 階。壁で囲まれた階段室でつながる）も入る。
- * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
+ * どのエリアも、セル (0,-1) がエレベーターのかご（南の辺に扉。到着専用で押せない）、(0,1) に階数のプレート。到着・目覚めはセル (0,0) 付近。
  * 壁は「辺」ごとに 1 つの関数（area_edge_wall）で決めるので、隣り合うセルで食い違わない。
  */
 // 確定の全 6 エリア＝Level 0（lobby、固定スタート）＋ここの 5 つ
@@ -299,7 +299,8 @@ function area_generate_cell(int $seed, string $area, int $gx, int $gz): ?array
     if ($cab) {
         $props[] = 'cab_panel';
         $edges['S'] = 'elev';
-        $interact = ['kind' => 'elevator_in', 'label' => '[E] ▲ ボタンを押す'];
+        // 到着のかごは押せない（着いた直後に背後からすぐ次のエリアへ行けないように）。外へ出ると扉が閉じて二度と開かない（app.js の sealArrivalCab）
+        $interact = null;
         $zone = 'cab';
         $biome = 'cab';
         $lightBad = false;

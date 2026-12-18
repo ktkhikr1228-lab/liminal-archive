@@ -71,12 +71,18 @@ import { createWorld, STAIR } from "./three_world.js";
     goal: null, cur: null, from: null, path: null, pathAt: 0, waitUntil: 0, stuckT: 0, heading: 0, anim: "Idle", clock: 0 };
   const ENTITY_SPAWN_MS = 5000;
   const ENTITY_SPAWN_CELLS = 6;
-  // 速さは 3.5% 落とした値（545 / 170 / 330 → 526 / 164 / 318）。その代わり横・後ろの気配に気づく範囲を広げた
+  // 追跡・捜索は 3.5% 落とした値（545 / 330 → 526 / 318）。徘徊は出会いやすさのため 230（リーシュ・寄せと合わせて）
   const ENTITY_SPEED_CHASE = 526;
-  const ENTITY_SPEED_ROAM = 164;
+  const ENTITY_SPEED_ROAM = 230;     // 広いマップで出会えるよう 164 → 230
+  const ENTITY_ANIM_BASE = 164;      // Walk のモーション 1 倍速に合う移動の速さ（再生速度 = speed / これ）
   const ENTITY_SPEED_SEARCH = 318;
   const ENTITY_GIVEUP_MS = 3500;
-  const ENTITY_DETECT = 700;
+  const ENTITY_DETECT = 1200;        // 視認できる距離（旧 700）
+  // リーシュ：徘徊中にプレイヤーから LEASH マス以上離れたら、視界の外の 5〜7 マス先の通れるマスへ静かに置き直す
+  const ENTITY_LEASH_CELLS = 12;
+  // 寄せ：プレイヤーから DRIFT マス以上離れている間の徘徊は、60% で距離が縮まる隣のマスを選ぶ（それより近いと完全ランダム）
+  const ENTITY_DRIFT_CELLS = 8;
+  const ENTITY_DRIFT_P = 0.6;
   const ENTITY_FOV = 1.48;           // 視認できる前方の半角（rad、約 85°。旧 75°）
   const ENTITY_NEAR = 330;           // この距離以内は向きに関係なく気づく（旧 2.2m。背後に張り付かれにくい）
   // 融合体を出さないエリア：駐車場（5 層のデッキが重なり幅も狭い。AI は 1 層の平面しか歩けない）・平野（通りの中も含めて）
@@ -1229,8 +1235,31 @@ import { createWorld, STAIR } from "./three_world.js";
     const opts = [];
     for (const dir of ["N", "S", "W", "E"]) { const n = entNeighbor(c, dir); if (n) opts.push(n); }
     const fwd = opts.filter((n) => n !== entity.from);
-    const pool = fwd.length ? fwd : opts;
+    let pool = fwd.length ? fwd : opts;
+    // 遠いときは 60% でプレイヤーへの距離が縮まる隣のマスへ（壁抜けなし・隣のマスの中から選ぶだけ）
+    const dHere = Math.hypot((c.gx + 0.5) * CS - camX, (c.gz + 0.5) * CS - camZ);
+    if (dHere >= ENTITY_DRIFT_CELLS * CS && Math.random() < ENTITY_DRIFT_P) {
+      const closer = opts.filter((n) => Math.hypot((n.gx + 0.5) * CS - camX, (n.gz + 0.5) * CS - camZ) < dHere - 1);
+      if (closer.length) pool = closer;
+    }
     return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+  }
+  // リーシュの置き直し先：プレイヤーのマスからチェビシェフ 5〜7 マス、通れるマスで、プレイヤーの視界の外
+  //（カメラの前方 ±70° かつ見通せる場所は避ける）。見つからなければ null
+  function leashSpot() {
+    const pgx = Math.floor(camX / CS), pgz = Math.floor(camZ / CS);
+    const yr = (camYaw * Math.PI) / 180, fx = Math.sin(yr), fz = -Math.cos(yr);
+    const cands = [];
+    for (let dz = -7; dz <= 7; dz++) for (let dx = -7; dx <= 7; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) < 5) continue;
+      const c = cellMap.get(`${pgx + dx},${pgz + dz}`);
+      if (!entWalkable(c)) continue;
+      const x = (c.gx + 0.5) * CS, z = (c.gz + 0.5) * CS, d = Math.hypot(x - camX, z - camZ);
+      const inFront = ((x - camX) * fx + (z - camZ) * fz) / d > Math.cos((70 * Math.PI) / 180);
+      if (inFront && lineOfSight(camX, camZ, x, z)) continue;
+      cands.push({ x, z });
+    }
+    return cands.length ? cands[Math.floor(Math.random() * cands.length)] : null;
   }
   // (tx, tz) へ speed で 1 歩。x・z を別々に試して壁沿いに滑る。動いた距離（cm）
   function entMove(tx, tz, speed, dt) {
@@ -1282,6 +1311,12 @@ import { createWorld, STAIR } from "./three_world.js";
       if (!entity.lostAt) entity.lostAt = now;
       if (now - entity.lostAt > ENTITY_GIVEUP_MS) Object.assign(entity, { chasing: false, lastSeen: null, path: null, goal: null });
     }
+    // リーシュ（徘徊中だけ。1 秒ごとに判定）：離れすぎたら視界の外の 5〜7 マス先へ静かに置き直す
+    if (!entity.chasing && dist >= ENTITY_LEASH_CELLS * CS && now - (entity.leashAt || 0) > 1000) {
+      entity.leashAt = now;
+      const s = leashSpot();
+      if (s) { Object.assign(entity, { x: s.x, z: s.z, goal: null, cur: null, from: null, path: null, waitUntil: 0, stuckT: 0 }); entity.leashes = (entity.leashes || 0) + 1; }
+    }
     const here = cellAt(entity.x, entity.z);
     let speed = 0, moved = 0;
     if (entity.chasing && entity.lastSeen) {
@@ -1318,7 +1353,7 @@ import { createWorld, STAIR } from "./three_world.js";
     } else entity.stuckT = 0;
     if (sees && dist < 260) entity.heading = Math.atan2(camX - entity.x, camZ - entity.z);
     entity.anim = sees && dist < 260 ? "Attack" : moved > speed * dt * 0.25 && speed > 0 ? "Walk" : "Idle";
-    world.setEntity(true, entity.x, entity.z, entity.anim, entity.heading, speed / ENTITY_SPEED_ROAM);
+    world.setEntity(true, entity.x, entity.z, entity.anim, entity.heading, speed / ENTITY_ANIM_BASE);
     if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / 800)).toFixed(2);
     if (dist < 85 && posY < 100) startTransition("caught");
   }
@@ -1359,7 +1394,8 @@ import { createWorld, STAIR } from "./three_world.js";
     resetPlain();
     world.setPower(true, 0);                 // 着いた先の照明は最初から点いている
     levelPowered = true; hidePeek();
-    world.setElevatorDoor("0,-1", true);     // 落ちた／目覚めた先のかごは開いたまま
+    world.setElevatorDoor("0,-1", false);    // 落ちた／目覚めた先の到着のかごは閉じたまま（押せない。本来の出口を探す）
+    arrivalCabSealed = true;
     updateVisibleChunks(0, 0);
     world.setBiome(cellMap.get("0,0"));
     world.setPlateText(`B${Math.max(1, basement)}F`, `地下 ${Math.max(1, basement)} 階`);
@@ -1368,6 +1404,16 @@ import { createWorld, STAIR } from "./three_world.js";
     playStartedAt = performance.now();
     sendLog("observing");
     return true;
+  }
+
+  // ---- 到着のかご（どのエリアもセル (0,-1)）：押せない。エレベーターで着いたら開いていて、外へ出たら静かに閉じて二度と開かない ----
+  let arrivalCabSealed = true;
+  function sealArrivalCab() {
+    if (arrivalCabSealed || phase !== "play" || area === "lobby") return;
+    if (camZ < 70 && camX > -40 && camX < CS + 40) return;   // かごの中・扉の敷居の上では閉めない（扉の当たりに挟まない）
+    arrivalCabSealed = true;
+    world.setElevatorDoor("0,-1", false);
+    playMotor(0.7);
   }
 
   // ---- エレベーター：呼ぶ（ロビーのホール）→ 乗って ▲ → 扉が閉まり、表示は上がっていく → 着いた先は地下の別のエリア ----
@@ -1467,6 +1513,7 @@ import { createWorld, STAIR } from "./three_world.js";
     }
     if (ride.swapped && now > ride.openAt) {
       world.setElevatorDoor("0,-1", true);
+      arrivalCabSealed = false;     // 外へ出たら閉じる（sealArrivalCab）
       world.setElevatorFloor(`${indicatorNum}F`);
       playDing();
       ride = null;
@@ -2448,6 +2495,7 @@ import { createWorld, STAIR } from "./three_world.js";
       if (phase === "play" && !gravMode && posY < 30 && velY >= 0 && c?.props?.includes("floor_hole")
         && Math.hypot(camX - (c.gx + 0.5) * CS, camZ - (c.gz + 0.5) * CS) < 45) startTransition("fall");
       updateEntity(dt);
+      sealArrivalCab();
     }
     if (phase === "ride") updateRide(now);
     if (trans) {
