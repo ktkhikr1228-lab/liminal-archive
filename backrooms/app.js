@@ -70,19 +70,20 @@ import { createWorld, STAIR } from "./three_world.js";
   const entity = { active: false, x: 0, z: 0, chasing: false, lastSeen: null, lostAt: 0,
     goal: null, cur: null, from: null, path: null, pathAt: 0, waitUntil: 0, stuckT: 0, heading: 0, anim: "Idle", clock: 0 };
   const ENTITY_SPAWN_MS = 5000;
-  const ENTITY_SPAWN_CELLS = 6;
+  const ENTITY_SPAWN_CELLS = 4;      // 視界の外の 4〜5 マス先に湧く（旧 6）
   // 追跡・捜索は 3.5% 落とした値（545 / 330 → 526 / 318）。徘徊は出会いやすさのため 230（リーシュ・寄せと合わせて）
   const ENTITY_SPEED_CHASE = 526;
-  const ENTITY_SPEED_ROAM = 230;     // 広いマップで出会えるよう 164 → 230
+  const ENTITY_SPEED_ROAM = 320;     // プレイヤーの探索に追いつける巡回の速さ（164 → 230 → 320）
   const ENTITY_ANIM_BASE = 164;      // Walk のモーション 1 倍速に合う移動の速さ（再生速度 = speed / これ）
   const ENTITY_SPEED_SEARCH = 318;
   const ENTITY_GIVEUP_MS = 3500;
-  const ENTITY_DETECT = 1200;        // 視認できる距離（旧 700）
-  // リーシュ：徘徊中にプレイヤーから LEASH マス以上離れたら、視界の外の 5〜7 マス先の通れるマスへ静かに置き直す
-  const ENTITY_LEASH_CELLS = 12;
-  // 寄せ：プレイヤーから DRIFT マス以上離れている間の徘徊は、60% で距離が縮まる隣のマスを選ぶ（それより近いと完全ランダム）
-  const ENTITY_DRIFT_CELLS = 8;
-  const ENTITY_DRIFT_P = 0.6;
+  const ENTITY_DETECT = 1600;        // 視認できる距離（廊下の向こう約 16m。700 → 1200 → 1600）
+  // リーシュ：徘徊中にプレイヤーから LEASH マス以上離れたら、視界の外の 4〜5 マス先（なるべく前方の角の先）へ静かに置き直す
+  const ENTITY_LEASH_CELLS = 8;
+  // 定期巡回：見つけていない状態が 8〜10 秒続いたら、その時点のプレイヤー付近の通れるマスへ entPath（壁を避ける経路）で通路沿いに向かう。
+  // 着いたら（または途中で視認したら）通常の徘徊／追跡に戻り、次の巡回はまた 8〜10 秒後（常に追い続けるホーミングではない）
+  const ENTITY_PATROL_MS = [8000, 10000];
+  const ENTITY_DANGER_DIST = 1200;   // 画面の縁の脈動が出始める距離（旧 800）
   const ENTITY_FOV = 1.48;           // 視認できる前方の半角（rad、約 85°。旧 75°）
   const ENTITY_NEAR = 330;           // この距離以内は向きに関係なく気づく（旧 2.2m。背後に張り付かれにくい）
   // 融合体を出さないエリア：駐車場（5 層のデッキが重なり幅も狭い。AI は 1 層の平面しか歩けない）・平野（通りの中も含めて）
@@ -1064,8 +1065,8 @@ import { createWorld, STAIR } from "./three_world.js";
     // 敵：操作を渡してから（エリアに着いてから）一定時間で、霧の外の通れる場所に出る
     if (ENTITY_OFF_AREAS.has(area) && entity.active) hideEntity();
     if (!entity.active && phase === "play" && playStartedAt && performance.now() - playStartedAt > ENTITY_SPAWN_MS && !ENTITY_OFF_AREAS.has(area)) {
-      const spot = farSpot(ENTITY_SPAWN_CELLS);
-      if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null, heading: Math.random() * Math.PI * 2 });
+      const spot = hiddenSpot(ENTITY_SPAWN_CELLS, ENTITY_SPAWN_CELLS + 1) || farSpot(ENTITY_SPAWN_CELLS);
+      if (spot) Object.assign(entity, { active: true, x: spot.x, z: spot.z, chasing: false, lastSeen: null, heading: Math.random() * Math.PI * 2, patrol: null, patrolAt: 0 });
     }
     // 周囲 3×3 から、正面が INTERACT_RANGE 以内の最寄りの対象
     activeInteract = null;
@@ -1235,32 +1236,67 @@ import { createWorld, STAIR } from "./three_world.js";
     const opts = [];
     for (const dir of ["N", "S", "W", "E"]) { const n = entNeighbor(c, dir); if (n) opts.push(n); }
     const fwd = opts.filter((n) => n !== entity.from);
-    let pool = fwd.length ? fwd : opts;
-    // 遠いときは 60% でプレイヤーへの距離が縮まる隣のマスへ（壁抜けなし・隣のマスの中から選ぶだけ）
-    const dHere = Math.hypot((c.gx + 0.5) * CS - camX, (c.gz + 0.5) * CS - camZ);
-    if (dHere >= ENTITY_DRIFT_CELLS * CS && Math.random() < ENTITY_DRIFT_P) {
-      const closer = opts.filter((n) => Math.hypot((n.gx + 0.5) * CS - camX, (n.gz + 0.5) * CS - camZ) < dHere - 1);
-      if (closer.length) pool = closer;
-    }
+    const pool = fwd.length ? fwd : opts;
     return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
   }
-  // リーシュの置き直し先：プレイヤーのマスからチェビシェフ 5〜7 マス、通れるマスで、プレイヤーの視界の外
-  //（カメラの前方 ±70° かつ見通せる場所は避ける）。見つからなければ null
-  function leashSpot() {
-    const pgx = Math.floor(camX / CS), pgz = Math.floor(camZ / CS);
-    const yr = (camYaw * Math.PI) / 180, fx = Math.sin(yr), fz = -Math.cos(yr);
-    const cands = [];
-    for (let dz = -7; dz <= 7; dz++) for (let dx = -7; dx <= 7; dx++) {
-      if (Math.max(Math.abs(dx), Math.abs(dz)) < 5) continue;
-      const c = cellMap.get(`${pgx + dx},${pgz + dz}`);
-      if (!entWalkable(c)) continue;
-      const x = (c.gx + 0.5) * CS, z = (c.gz + 0.5) * CS, d = Math.hypot(x - camX, z - camZ);
-      const inFront = ((x - camX) * fx + (z - camZ) * fz) / d > Math.cos((70 * Math.PI) / 180);
-      if (inFront && lineOfSight(camX, camZ, x, z)) continue;
-      cands.push({ x, z });
+  // 湧き・リーシュの置き場所：プレイヤーのマスからチェビシェフ lo〜hi マスの通れるマスで、視界の外
+  //（カメラの前方 ±70° かつ見通せる場所は除く）。前方の半分で見通せない場所（角の先）を優先し、無ければ視界の外のどこか。見つからなければ null
+  // プレイヤーの近くの通れるマス（プレイヤーのマス → 周り 1〜2 マス）を近い順に。並びはリングごとにランダム
+  function cellsNearPlayer() {
+    const pgx = Math.floor(camX / CS), pgz = Math.floor(camZ / CS), out = [];
+    for (let r = 0; r <= 2; r++) {
+      const ring = [];
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const c = cellMap.get(`${pgx + dx},${pgz + dz}`);
+        if (entWalkable(c)) ring.push(c);
+      }
+      for (let i = ring.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ring[i], ring[j]] = [ring[j], ring[i]]; }
+      out.push(...ring);
     }
-    return cands.length ? cands[Math.floor(Math.random() * cands.length)] : null;
+    return out;
   }
+  // start から融合体が歩いて行けるマスの集合（キー。最大 limit マス）
+  function entReach(start, limit = 1200) {
+    const key = (c) => `${c.gx},${c.gz}`;
+    const seen = new Set([key(start)]), q = [start];
+    for (let i = 0; i < q.length && seen.size < limit; i++) {
+      for (const dir of ["N", "S", "W", "E"]) {
+        const n = entNeighbor(q[i], dir);
+        if (n && !seen.has(key(n))) { seen.add(key(n)); q.push(n); }
+      }
+    }
+    return seen;
+  }
+  function hiddenSpot(lo, hi) {
+    const pgx = Math.floor(camX / CS), pgz = Math.floor(camZ / CS);
+    // プレイヤーのいる側から歩いて来られるマスだけ（家具で区切られた袋の中に置かない）
+    const anchor = cellsNearPlayer()[0];
+    const reach = anchor ? entReach(anchor) : null;
+    const yr = (camYaw * Math.PI) / 180, fx = Math.sin(yr), fz = -Math.cos(yr);
+    const ahead = [], other = [];
+    for (let dz = -hi; dz <= hi; dz++) for (let dx = -hi; dx <= hi; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) < lo) continue;
+      const c = cellMap.get(`${pgx + dx},${pgz + dz}`);
+      if (!entWalkable(c) || (reach && !reach.has(`${c.gx},${c.gz}`))) continue;
+      const x = (c.gx + 0.5) * CS, z = (c.gz + 0.5) * CS, d = Math.hypot(x - camX, z - camZ);
+      const cos = ((x - camX) * fx + (z - camZ) * fz) / d;
+      const los = lineOfSight(camX, camZ, x, z);
+      if (cos > Math.cos((70 * Math.PI) / 180) && los) continue;
+      (cos > 0 && !los ? ahead : other).push({ x, z });
+    }
+    const list = ahead.length ? ahead : other;
+    return list.length ? list[Math.floor(Math.random() * list.length)] : null;
+  }
+  // 定期巡回の目標と経路：プレイヤーのマス → 周り 1〜2 マスの通れるマスを近い順に試し、here から経路が引けた最初のマス
+  function patrolPlan(here) {
+    for (const c of cellsNearPlayer().slice(0, 10)) {
+      const path = entPath(here, c);
+      if (path?.length) return { target: c, path };
+    }
+    return null;
+  }
+  const nextPatrolAt = (now) => now + ENTITY_PATROL_MS[0] + Math.random() * (ENTITY_PATROL_MS[1] - ENTITY_PATROL_MS[0]);
   // (tx, tz) へ speed で 1 歩。x・z を別々に試して壁沿いに滑る。動いた距離（cm）
   function entMove(tx, tz, speed, dt) {
     const mx = tx - entity.x, mz = tz - entity.z, md = Math.hypot(mx, mz);
@@ -1306,16 +1342,16 @@ import { createWorld, STAIR } from "./three_world.js";
       const off = Math.abs((((Math.atan2(camX - entity.x, camZ - entity.z) - entity.heading) % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
       sees = entity.chasing || dist < ENTITY_NEAR || off < ENTITY_FOV;
     }
-    if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; entity.waitUntil = 0; }
+    if (sees) { entity.chasing = true; entity.lastSeen = { x: camX, z: camZ }; entity.lostAt = 0; entity.waitUntil = 0; entity.patrol = null; }
     else if (entity.chasing) {
       if (!entity.lostAt) entity.lostAt = now;
-      if (now - entity.lostAt > ENTITY_GIVEUP_MS) Object.assign(entity, { chasing: false, lastSeen: null, path: null, goal: null });
+      if (now - entity.lostAt > ENTITY_GIVEUP_MS) Object.assign(entity, { chasing: false, lastSeen: null, path: null, goal: null, patrolAt: nextPatrolAt(now) });
     }
-    // リーシュ（徘徊中だけ。1 秒ごとに判定）：離れすぎたら視界の外の 5〜7 マス先へ静かに置き直す
+    // リーシュ（徘徊中だけ。1 秒ごとに判定）：離れすぎたら視界の外の 4〜5 マス先（なるべく前方の角の先）へ静かに置き直す
     if (!entity.chasing && dist >= ENTITY_LEASH_CELLS * CS && now - (entity.leashAt || 0) > 1000) {
       entity.leashAt = now;
-      const s = leashSpot();
-      if (s) { Object.assign(entity, { x: s.x, z: s.z, goal: null, cur: null, from: null, path: null, waitUntil: 0, stuckT: 0 }); entity.leashes = (entity.leashes || 0) + 1; }
+      const s = hiddenSpot(4, 5);
+      if (s) { Object.assign(entity, { x: s.x, z: s.z, goal: null, cur: null, from: null, path: null, patrol: null, waitUntil: 0, stuckT: 0 }); entity.leashes = (entity.leashes || 0) + 1; }
     }
     const here = cellAt(entity.x, entity.z);
     let speed = 0, moved = 0;
@@ -1332,9 +1368,31 @@ import { createWorld, STAIR } from "./three_world.js";
       if (!sees && !path?.length && Math.hypot(T.x - entity.x, T.z - entity.z) < 50) { entity.lastSeen = null; entity.path = null; }
       entity.goal = null;
     } else if (now >= entity.waitUntil && here) {
-      // 徘徊：隣のマスの中心へ。着いたら次のマス（ときどき立ち止まって辺りをうかがう）
-      if (!entity.goal) { entity.cur = here; entity.goal = entPickRoam(here); }
-      if (entity.goal) {
+      // 定期巡回：見つけていない状態が 8〜10 秒続いたら、その時点のプレイヤー付近のマスへ通路沿いの経路で向かう
+      if (!entity.patrolAt) entity.patrolAt = nextPatrolAt(now);
+      if (!entity.patrol && now >= entity.patrolAt) {
+        const plan = patrolPlan(here);
+        if (plan) { entity.patrol = { ...plan, t0: now }; entity.patrols = (entity.patrols || 0) + 1; }
+        else entity.patrolAt = now + 3000;     // 経路が無い（読み込み外など）：少し待って引き直す
+      }
+      const P = entity.patrol;
+      if (P) {
+        while (P.path.length && cellAt(entity.x, entity.z) === P.path[0]
+          && Math.hypot(cellCenter(P.path[0]).x - entity.x, cellCenter(P.path[0]).z - entity.z) < 70) P.path.shift();
+        const tcc = cellCenter(P.target);
+        if (!P.path.length || Math.hypot(tcc.x - entity.x, tcc.z - entity.z) < CS * 1.5 || now - P.t0 > 25000) {
+          // 着いた（または長すぎる）：通常のランダム徘徊へ。次の巡回は 8〜10 秒後
+          Object.assign(entity, { patrol: null, goal: null, patrolAt: nextPatrolAt(now) });
+        } else {
+          const g = cellCenter(P.path[0]);
+          speed = ENTITY_SPEED_ROAM;
+          moved = entMove(g.x, g.z, speed, dt);
+          entity.cur = cellAt(entity.x, entity.z);
+          entity.goal = null;
+        }
+      }
+      if (!entity.patrol && !entity.goal) { entity.cur = here; entity.goal = entPickRoam(here); }
+      if (!entity.patrol && entity.goal) {
         const g = cellCenter(entity.goal);
         speed = ENTITY_SPEED_ROAM;
         moved = entMove(g.x, g.z, speed, dt);
@@ -1349,16 +1407,19 @@ import { createWorld, STAIR } from "./three_world.js";
     // 引っかかった（0.8 秒ほぼ動けない）：経路と行き先を選び直す
     if (speed > 0 && moved < speed * dt * 0.25) {
       entity.stuckT += dt;
-      if (entity.stuckT > 0.8) { entity.stuckT = 0; entity.path = null; entity.from = entity.goal; entity.goal = null; }
+      if (entity.stuckT > 0.8) {
+        entity.stuckT = 0; entity.path = null; entity.from = entity.goal; entity.goal = null;
+        if (entity.patrol) { entity.patrol = null; entity.patrolAt = entity.clock + 2000; }   // 巡回の経路で引っかかった：少し後で引き直す
+      }
     } else entity.stuckT = 0;
     if (sees && dist < 260) entity.heading = Math.atan2(camX - entity.x, camZ - entity.z);
     entity.anim = sees && dist < 260 ? "Attack" : moved > speed * dt * 0.25 && speed > 0 ? "Walk" : "Idle";
     world.setEntity(true, entity.x, entity.z, entity.anim, entity.heading, speed / ENTITY_ANIM_BASE);
-    if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / 800)).toFixed(2);
+    if (dangerPulse) dangerPulse.style.opacity = Math.max(0, Math.min(0.85, 1 - dist / ENTITY_DANGER_DIST)).toFixed(2);
     if (dist < 85 && posY < 100) startTransition("caught");
   }
   function hideEntity() {
-    Object.assign(entity, { active: false, chasing: false, lastSeen: null, goal: null, cur: null, from: null, path: null, waitUntil: 0, stuckT: 0, anim: "Idle" });
+    Object.assign(entity, { active: false, chasing: false, lastSeen: null, goal: null, cur: null, from: null, path: null, patrol: null, patrolAt: 0, waitUntil: 0, stuckT: 0, anim: "Idle" });
     world.setEntity(false, 0, 0);
     if (dangerPulse) dangerPulse.style.opacity = "0";
   }
