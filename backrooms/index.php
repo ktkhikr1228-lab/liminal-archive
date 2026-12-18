@@ -57,12 +57,43 @@ $bootJson = json_encode($bootData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASH
 </head>
 <body data-biome="warehouse" data-mode="normal" class="in-opening">
 
-  <!-- 0. 導入ムービー：背後は Three.js の薄暗いスーパー 1F のバックヤード（地下へ下りる階段の上）。クリック（またはキー）で自動のムービーが始まり、
+  <!-- 0. タイトル・メニュー → 導入ムービー：背後は Three.js の薄暗いスーパー 1F のバックヤード（地下へ下りる階段の上、カメラはゆっくり揺れる）。
+       タイトル画面の「探索を始める」を押したときだけ自動のムービーが始まり（画面のほかの場所のクリック・キーでは始まらない）、
        暗転カットなしで階段を下りて地下倉庫へ → 鉄扉をくぐる（蛍光灯の消えた薄暗い Level 0。奥の出入口から融合体が一瞬覗く）→ 扉が閉まる → スイッチが自動で押されて蛍光灯が点き、操作が渡る。
        開始時の場所・階の表示（旧 .op-time「閉店後のスーパー 1F バックヤード」）は出さない -->
-  <section class="opening-stage" id="opening-stage" aria-label="導入">
+  <section class="opening-stage" id="opening-stage" aria-label="タイトル">
+    <div class="title-menu" id="title-menu">
+      <header class="tm-head">
+        <p class="tm-kicker">観測記録 ／ OBSERVATION LOG</p>
+        <h1 class="tm-title">LIMINAL ARCHIVE</h1>
+        <p class="tm-sub">閉店後のバックヤード。階段の下で、蛍光灯が低く唸っている。</p>
+      </header>
+      <div class="tm-panel" id="tm-main">
+        <button type="button" class="tm-btn tm-primary" id="btn-start">探索を始める</button>
+        <button type="button" class="tm-btn" id="btn-howto">操作方法</button>
+        <button type="button" class="tm-btn" id="btn-title-settings">設定</button>
+      </div>
+      <div class="tm-panel hidden" id="tm-howto">
+        <div class="tm-pane-title">操作方法</div>
+        <dl class="tm-keys">
+          <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>移動</dd>
+          <dt><kbd>Shift</kbd></dt><dd>走る</dd>
+          <dt><kbd>Space</kbd></dt><dd>ジャンプ</dd>
+          <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>しゃがむ</dd>
+          <dt><kbd>マウス</kbd></dt><dd>視点</dd>
+          <dt><kbd>右クリック</kbd></dt><dd>ズーム</dd>
+          <dt><kbd>E</kbd></dt><dd>調べる・扉・ボタン</dd>
+          <dt><kbd>ESC</kbd></dt><dd>一時停止</dd>
+        </dl>
+        <p class="tm-note">探索が始まると視点がマウスに固定されます。ESC で一時停止メニューへ。</p>
+        <button type="button" class="tm-btn tm-back" id="btn-howto-back">戻る</button>
+      </div>
+      <!-- 設定：一時停止メニューの設定（#pause-settings）をここへ移して使う（同じ項目・同じ localStorage） -->
+      <div class="tm-panel hidden" id="tm-settings">
+        <div class="tm-pane-title">設定</div>
+      </div>
+    </div>
     <p class="op-caption" id="op-caption">階段の下、地下倉庫の奥の鉄扉の向こうから、蛍光灯のような低い唸りが聞こえる。</p>
-    <p class="op-hint">クリックで始める</p>
   </section>
 
   <!-- Three.js ビューポート -->

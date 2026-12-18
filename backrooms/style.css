@@ -22,28 +22,79 @@ html, body {
 
 .hidden { display: none !important; }
 
-/* ====== 0. 導入ムービー：画面を塞がない短い一文と、始めるためのクリック（音と視点のロックに必要） ====== */
+/* ====== 0. タイトル・メニュー → 導入ムービー：背後の 3D のバックヤードはそのまま、左から暗いグラデーションを重ねて文字を読ませる ====== */
 .opening-stage {
-  position: fixed; inset: 0; z-index: 40; cursor: pointer;
-  background: radial-gradient(ellipse 70% 70% at 50% 45%, rgba(0,0,0,0) 0%, rgba(0,0,0,.45) 70%, rgba(0,0,0,.85) 100%);
+  position: fixed; inset: 0; z-index: 40; cursor: default;
+  background:
+    linear-gradient(90deg, rgba(3,3,2,.78) 0%, rgba(3,3,2,.5) 34%, rgba(3,3,2,.08) 66%, rgba(3,3,2,0) 100%),
+    radial-gradient(ellipse 70% 70% at 50% 45%, rgba(0,0,0,0) 0%, rgba(0,0,0,.45) 70%, rgba(0,0,0,.85) 100%);
   transition: background 2.4s ease;
 }
 .opening-stage.playing { cursor: none; background: transparent; }
+.title-menu {
+  position: absolute; left: clamp(24px, 8vw, 120px); top: 50%; transform: translateY(-50%);
+  width: min(360px, 84vw); color: #efe6cf;
+  max-height: calc(100vh - 24px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(239,230,207,.25) transparent;
+  transition: opacity .9s ease, transform .9s ease, visibility 0s linear 0s;
+}
+.opening-stage.playing .title-menu { opacity: 0; transform: translateY(-48%); visibility: hidden; pointer-events: none; transition: opacity .9s ease, transform .9s ease, visibility 0s linear .9s; }
+.tm-head { margin-bottom: 30px; }
+.tm-kicker { margin: 0 0 10px; font-size: 0.64rem; letter-spacing: 0.32em; color: rgba(239,230,207,.42); }
+.tm-title {
+  margin: 0; font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif; font-weight: 400;
+  font-size: clamp(1.7rem, 3.6vw, 2.7rem); letter-spacing: 0.3em; line-height: 1.25; color: rgba(239,230,207,.92);
+  text-shadow: 0 1px 12px rgba(0,0,0,.6);
+}
+.tm-sub {
+  margin: 14px 0 0; padding-top: 12px; border-top: 1px solid rgba(239,230,207,.16);
+  font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
+  font-size: 0.82rem; line-height: 1.8; color: rgba(239,230,207,.6);
+}
+.tm-panel {
+  display: flex; flex-direction: column; gap: 8px; padding: 16px;
+  background: rgba(12, 12, 10, 0.55); border: 1px solid rgba(239,230,207,.12); backdrop-filter: blur(2px);
+}
+.tm-pane-title { font-size: 0.72rem; letter-spacing: 0.4em; color: rgba(239,230,207,.6); margin-bottom: 4px; }
+.tm-btn {
+  font: inherit; font-size: 0.88rem; letter-spacing: 0.12em; text-align: left; padding: 11px 14px; cursor: pointer;
+  background: transparent; color: #efe6cf; border: 1px solid rgba(239,230,207,.2);
+  transition: background .2s ease, border-color .2s ease;
+}
+.tm-btn:hover, .tm-btn:focus-visible { background: rgba(239,230,207,.08); border-color: rgba(239,230,207,.55); outline: none; }
+.tm-primary { border-color: rgba(239,230,207,.42); }
+.tm-primary::after { content: "→"; float: right; opacity: .5; }
+.tm-back { margin-top: 6px; text-align: center; }
+.tm-keys { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; margin: 0; align-items: center; font-size: 0.8rem; color: #e7dfca; }
+.tm-keys dt { display: flex; gap: 4px; flex-wrap: wrap; }
+.tm-keys dd { margin: 0; color: rgba(239,230,207,.75); }
+.tm-keys kbd, .tm-note kbd {
+  display: inline-block; min-width: 1.6em; padding: 1px 6px; text-align: center; font: inherit; font-size: 0.7rem;
+  border: 1px solid rgba(239,230,207,.3); border-radius: 2px; color: rgba(239,230,207,.85); background: rgba(239,230,207,.04);
+}
+.tm-note { margin: 8px 0 0; font-size: 0.68rem; line-height: 1.6; color: rgba(239,230,207,.45); }
+.tm-panel .pause-settings { gap: 6px; }
+.opening-stage:not(.playing) .op-caption { opacity: 0; }
+/* 背の低い画面：見出しを詰めて、操作方法・設定の「戻る」まで画面に収める（収まらなければメニューの中をスクロール） */
+@media (max-height: 640px) {
+  .tm-head { margin-bottom: 14px; }
+  .tm-kicker { margin-bottom: 4px; }
+  .tm-title { font-size: clamp(1.4rem, 3vw, 2rem); }
+  .tm-sub { display: none; }
+  .tm-panel { padding: 12px; gap: 6px; }
+  .tm-btn { padding: 8px 12px; }
+  .tm-keys { gap: 4px 12px; }
+  .tm-note { display: none; }
+}
 .op-caption {
   position: fixed; left: 28px; bottom: 30px; max-width: min(520px, 80vw); margin: 0;
   font-family: "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif JP", serif;
   font-size: 0.95rem; line-height: 1.8; color: rgba(239,230,207,.86);
   text-shadow: 0 1px 4px rgba(0,0,0,.9);
   transition: opacity 1.6s ease;
+  pointer-events: none;   /* 透明でもタイトル・メニューのボタンのクリックを奪わない */
 }
 .op-caption.gone { opacity: 0; }
 .op-time { display: block; font-size: 0.72rem; letter-spacing: 0.18em; color: rgba(239,230,207,.5); }
-.op-hint {
-  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0;
-  font-size: 0.72rem; letter-spacing: 0.32em; color: rgba(239,230,207,.55);
-  animation: breathe 2.6s ease-in-out infinite;
-}
-.opening-stage.playing .op-hint { display: none; }
 body.in-opening .crosshair, body.in-opening .interact-prompt { opacity: 0; pointer-events: none; }
 
 /* ====== Three.js ビューポート ====== */

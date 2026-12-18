@@ -110,7 +110,7 @@ import { createWorld, STAIR } from "./three_world.js";
   // ---- 設定（localStorage） ----
   const SETTINGS_KEY = "liminal.settings";
   const SENS_DEFAULT = 0.22;
-  const settings = { sens: SENS_DEFAULT, bob: true, quality: "auto", volume: 0.6 };
+  const settings = { sens: SENS_DEFAULT, bob: true, quality: "auto", volume: 0.6, dog: false };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")); } catch (e) {}
   const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {} };
 
@@ -1911,8 +1911,25 @@ import { createWorld, STAIR } from "./three_world.js";
     applyCamera();
     sendLog("observing");
   }
-  // 画面のクリックでだけ導入ムービーが始まる（Enter・Space などのキーでは始まらない。音と視点のロックにユーザー操作が要るため）
-  introStage?.addEventListener("click", startMovie);
+  // ---- タイトル・メニュー（#opening-stage）：「探索を始める」を押したときだけ導入ムービーが始まる ----
+  // 画面のほかの場所のクリックやキーでは始まらない（操作方法・設定を見ている最中の誤操作を防ぐ）。音と視点のロックにユーザー操作が要るので、ボタンの click の中で startMovie を呼ぶ
+  const titlePanes = { main: document.getElementById("tm-main"), howto: document.getElementById("tm-howto"), settings: document.getElementById("tm-settings") };
+  function showTitlePane(which) {
+    for (const [k, el] of Object.entries(titlePanes)) el?.classList.toggle("hidden", k !== which);
+    // 設定は一時停止メニューの #pause-settings をタイトルへ移して使い、閉じたら元の場所へ戻す（項目・保存先は 1 つ）
+    if (which === "settings") { titlePanes.settings?.appendChild(pauseSettings); pauseSettings?.classList.remove("hidden"); }
+    else restorePauseSettings();
+    const first = titlePanes[which]?.querySelector("button, input, select");
+    first?.focus({ preventScroll: true });
+  }
+  document.getElementById("btn-start")?.addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    restorePauseSettings();
+    startMovie();              // メニューは CSS（.playing）でフェードアウトし、そのままムービーへ
+  });
+  document.getElementById("btn-howto")?.addEventListener("click", () => showTitlePane("howto"));
+  document.getElementById("btn-howto-back")?.addEventListener("click", () => showTitlePane("main"));
+  document.getElementById("btn-title-settings")?.addEventListener("click", () => showTitlePane("settings"));
 
   // ---- インタラクト ----
   function openModal() {
@@ -2208,6 +2225,12 @@ import { createWorld, STAIR } from "./three_world.js";
   const pauseMenu = document.getElementById("pause-menu");
   const pauseMain = document.getElementById("pause-main");
   const pauseSettings = document.getElementById("pause-settings");
+  const pauseSettingsHome = pauseSettings?.parentNode, pauseSettingsNext = pauseSettings?.nextSibling;
+  function restorePauseSettings() {
+    if (!pauseSettings || pauseSettings.parentNode === pauseSettingsHome) return;
+    pauseSettingsHome.insertBefore(pauseSettings, pauseSettingsNext);
+    pauseSettings.classList.add("hidden");
+  }
   function showPausePane(which) {
     pauseMain?.classList.toggle("hidden", which !== "main");
     pauseSettings?.classList.toggle("hidden", which !== "settings");
@@ -2236,7 +2259,11 @@ import { createWorld, STAIR } from "./three_world.js";
   });
   document.getElementById("btn-resume")?.addEventListener("click", resume);
   document.getElementById("btn-settings")?.addEventListener("click", () => showPausePane("settings"));
-  document.getElementById("btn-settings-back")?.addEventListener("click", () => showPausePane("main"));
+  // 設定の「戻る」：タイトルから開いているときはタイトルのメニューへ、一時停止中は一時停止メニューへ
+  document.getElementById("btn-settings-back")?.addEventListener("click", () => {
+    if (phase === "intro" && !movie) showTitlePane("main");
+    else showPausePane("main");
+  });
   document.getElementById("btn-quit")?.addEventListener("click", () => endRun("manual"));
 
   const bindRange = (id, labelId, get, set, fmt) => {
@@ -2263,12 +2290,18 @@ import { createWorld, STAIR } from "./three_world.js";
     setQualityEl.value = settings.quality;
     setQualityEl.addEventListener("change", () => { settings.quality = setQualityEl.value; saveSettings(); world.setQuality(settings.quality); });
   }
+  // 規制モードも localStorage に残す（タイトルの設定で選んでから始められる）
   const setDog = document.getElementById("set-dog");
-  setDog?.addEventListener("change", () => {
-    dogMode = setDog.checked;
+  const applyDog = (on) => {
+    dogMode = !!on;
     document.body.dataset.mode = dogMode ? "dog" : "normal";
     world.setDogMode(dogMode);
-  });
+  };
+  if (setDog) {
+    setDog.checked = !!settings.dog;
+    if (settings.dog) applyDog(true);
+    setDog.addEventListener("change", () => { settings.dog = setDog.checked; saveSettings(); applyDog(setDog.checked); });
+  }
 
   // ---- 音（Web Audio）：蛍光灯の唸り・足音・扉・鉄扉・スイッチ・リレー・エレベーター・落下・捕獲・頁 ----
   let audioCtx = null, master = null, humGain = null, humLevel = -1;
